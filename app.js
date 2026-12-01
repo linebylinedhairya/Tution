@@ -385,7 +385,7 @@ function renderAdmin() {
     content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div>
     ${isAdmin&&pendingProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">NEW REQUESTS</div><h2>Waiting for approval <span class="count-bubble">${pendingProfiles.length}</span></h2></div></div>${pendingProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)} · requested ${dateLabel(u.createdAt)}${u.phone?` · ${esc(u.phone)}`:' · no phone given'}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<select class="request-role" data-id="${esc(u.uid)}"><option value="teacher">Teacher</option><option value="accountant">Accountant</option></select><button class="danger small-button reject-user" data-id="${esc(u.uid)}">Reject</button><button class="primary small-button approve-user" data-id="${esc(u.uid)}">Approve access</button></div>`).join('')}</section>`:''}
     ${isAdmin&&declinedProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">DECLINED</div><h2>Rejected requests <span class="count-bubble">${declinedProfiles.length}</span></h2></div></div>${declinedProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}${u.phone?` · ${esc(u.phone)}`:''}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<button class="secondary small-button reopen-user" data-id="${esc(u.uid)}">Reconsider</button><button class="danger small-button remove-user" data-id="${esc(u.uid)}">Remove</button></div>`).join('')}</section>`:''}
-    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
+    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button> <button class="table-action delete-teacher" data-id="${esc(t.uid)}" style="color:var(--red)">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
     ${staff.some(u=>u.role==='accountant')?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">PAYROLL ACCESS</div><h2>Accountants</h2></div></div>${staff.filter(u=>u.role==='accountant').map(u=>`<div class="list-row"><span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></span><span class="status ${u.active?'approved':'inactive'}">${u.active?'Active':'Disabled'}</span></div>`).join('')}</section>`:''}`;
   } else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
   else if (state.tab === 'Settings') content = renderSettings(isAdmin);
@@ -441,6 +441,7 @@ function bindAdminActions(isAdmin) {
   $$('.reopen-user').forEach(b=>b.onclick=()=>reopenProfile(b.dataset.id));
   $$('.remove-user').forEach(b=>b.onclick=()=>removeProfile(b.dataset.id));
   $$('.edit-teacher').forEach(b=>b.onclick=()=>editTeacher(b.dataset.id));
+  $$('.delete-teacher').forEach(b=>b.onclick=()=>deleteTeacher(b.dataset.id));
   $$('.resolve-request').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'correctionRequests',b.dataset.id),{status:'reviewed',reviewedAt:serverTimestamp(),reviewedBy:state.user.uid});await loadWorkspace();}catch(e){notice(friendlyError(e),'error')}});
   if ($('#preparePayroll')) $('#preparePayroll').onclick=savePayrollDrafts;
   if ($('#approvePayroll')) $('#approvePayroll').onclick=approvePayrolls;
@@ -455,6 +456,25 @@ function bindAdminActions(isAdmin) {
   $$('.close-timer').forEach(b=>b.onclick=()=>closeTimer(b.dataset.id));
   $$('.approve-bulk').forEach(b=>b.onclick=()=>approveMany(b.dataset.ids.split(','),b.dataset.label));
   if ($('#backupNow')) $('#backupNow').onclick=()=>exportWorkbook(state.month);
+}
+async function deleteTeacher(uid) {
+  const t = userById(uid); if (!t) return;
+  if (state.preview) { notice('Deleting is available in the connected app.'); return; }
+  if (t.uid === state.user.uid) { notice('You cannot delete your own account.', 'error'); return; }
+  try {
+    const q = col => getDocs(query(collection(db, col), where('teacherId', '==', uid)));
+    const [sess, pay, corr] = await Promise.all([q('sessions'), q('payroll'), q('correctionRequests')]);
+    if (pay.docs.some(d => d.data().status === 'approved')) {
+      notice(`${t.name} has approved salary records, so they can't be deleted. Use Edit and untick "Teacher can sign in" to switch their access off instead.`, 'error'); return;
+    }
+    const msg = `Delete ${t.name} for good?\n\nThis also deletes ${sess.size} session(s), ${pay.size} payroll draft(s), ${corr.size} correction request(s) and their private details. It cannot be undone.\n\nType DELETE to confirm.`;
+    if ((prompt(msg) || '').trim() !== 'DELETE') { notice('Nothing was deleted.'); return; }
+    await Promise.all([...sess.docs, ...pay.docs, ...corr.docs].map(d => deleteDoc(d.ref)));
+    await deleteDoc(doc(db, 'activeSessions', uid)).catch(() => {});
+    await deleteDoc(doc(db, 'teacherPrivate', uid)).catch(() => {});
+    await deleteDoc(doc(db, 'users', uid));
+    await loadWorkspace(); notice(`${t.name} deleted. Their login still exists in Firebase Authentication. Delete it there if you want it gone.`, 'success');
+  } catch (e) { notice(friendlyError(e), 'error'); }
 }
 async function rejectProfile(uid) {
   const user = userById(uid); if (!user) return;
