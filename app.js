@@ -514,25 +514,27 @@ async function addTeacherFromAdmin() {
   const v = await formDialog({
     eyebrow:'NEW TEACHER',
     title:'Add a teacher',
-    intro:'Enter their name and email. TuitionOS will send a link to set their own password. They will still need your approval before signing in.',
+    intro:'Enter their name and email. You can set an initial TuitionOS password here, or leave it blank to email them a setup link. They can sign in without a separate approval.',
     fields:[
       { name:'name', label:'Full name', required:true },
       { name:'email', label:'Email or Gmail address', type:'email', required:true },
+      { name:'password', label:'Initial TuitionOS password (optional)', type:'password', placeholder:'At least 8 characters', hint:'Leave blank to send a password setup email.' },
       { name:'phone', label:'Phone number (optional)', type:'tel', placeholder:'98765 43210' }
     ],
-    submit:'Create account & send setup link'
+    submit:'Create teacher account'
   });
   if (!v) return;
   const name=v.name.trim(), email=v.email.trim().toLowerCase();
   if (!name || !email) { notice('Enter the teacher’s name and email.', 'error'); return; }
+  if (v.password && v.password.length < 8) { notice('Use a TuitionOS password with at least 8 characters.', 'error'); return; }
 
-  let inviteApp=null, inviteAuth=null, createdUser=null, profileCreated=false;
+  let inviteApp=null, inviteAuth=null, createdUser=null, profileCreated=false, teacherActivated=false;
   try {
     // Use an isolated Firebase app so creating the teacher never signs out the admin.
     inviteApp=firebaseAppApi.initializeApp(app.options, `teacher-invite-${crypto.randomUUID()}`);
     inviteAuth=authApi.getAuth(inviteApp);
     const inviteDb=storeApi.getFirestore(inviteApp);
-    const temporaryPassword=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
+    const temporaryPassword=v.password || Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
     const credential=await createUserWithEmailAndPassword(inviteAuth,email,temporaryPassword);
     createdUser=credential.user;
     await storeApi.setDoc(storeApi.doc(inviteDb,'users',createdUser.uid),{
@@ -540,17 +542,28 @@ async function addTeacherFromAdmin() {
       phone:v.phone.trim().slice(0,20), createdAt:storeApi.serverTimestamp()
     });
     profileCreated=true;
-    await authApi.sendPasswordResetEmail(inviteAuth,email);
+    if (!v.password) await authApi.sendPasswordResetEmail(inviteAuth,email);
+    await updateDoc(doc(db,'users',createdUser.uid),{
+      role:'teacher', active:true,
+      rate:Math.round(Number(state.settings.defaultRate)||150),
+      defaultHours:3, shiftStart:'09:00', workDays:[1,2,3,4,5,6],
+      department:'', employeeId:'', joinDate:'', designation:'Teacher',
+      approvedAt:serverTimestamp(), approvedBy:state.user.uid
+    });
+    teacherActivated=true;
     await loadWorkspace();
-    notice(`Account created for ${name}. They can set a TuitionOS password from the email link; approve their access when ready.`, 'success');
+    notice(v.password
+      ? `Account created for ${name}. It is active and ready for them to sign in.`
+      : `Account created for ${name}. Their setup link is on the way; they can sign in after setting their TuitionOS password.`, 'success');
   } catch (error) {
-    if (createdUser && !profileCreated) {
-      try { await authApi.deleteUser(createdUser); } catch {}
+    if (createdUser && !teacherActivated) {
+      if (profileCreated) await deleteDoc(doc(db,'users',createdUser.uid)).catch(()=>{});
+      await authApi.deleteUser(createdUser).catch(()=>{});
     }
-    if (profileCreated) {
-      await loadWorkspace().catch(()=>{});
-      notice(`The pending account for ${name} was created, but Firebase could not send the password setup email. Check Firebase Authentication email settings and send a password reset link.`, 'error');
-    } else notice(friendlyError(error), 'error');
+    if (teacherActivated) await loadWorkspace().catch(()=>{});
+    notice(teacherActivated
+      ? `The account for ${name} is active, but its setup email could not be sent. Check Firebase Authentication email settings and send them a password reset link.`
+      : friendlyError(error), 'error');
   } finally {
     if (inviteAuth?.currentUser) await authApi.signOut(inviteAuth).catch(()=>{});
     if (inviteApp) await firebaseAppApi.deleteApp(inviteApp).catch(()=>{});
