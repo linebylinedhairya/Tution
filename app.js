@@ -18,20 +18,15 @@ const commitBatch = async ops => { const b = S.writeBatch(db); ops(b); setBusy(1
 document.addEventListener('click', e => {
   if (busyCount > 0 && e.target.closest('#app button, #app a.button-link')) { e.preventDefault(); e.stopPropagation(); }
 }, true);
-// navigator.onLine is unreliable (some browsers say "offline" while the internet works),
-// so we only show the bar after a real network request fails.
-async function reallyOffline() {
-  try {
-    await fetch('icon.svg?ping=' + Date.now(), { cache: 'no-store' });
-    return false;
-  } catch (e) { return true; }
-}
-async function showConnection() {
+function showConnection(isOnline) {
   let bar = document.getElementById('offlineBar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'offlineBar'; bar.textContent = 'You are offline. Changes will not save until your internet is back.'; document.body.append(bar); }
-  bar.classList.toggle('on', navigator.onLine === false ? await reallyOffline() : false);
+  bar.classList.toggle('on', !isOnline);
 }
-addEventListener('online', showConnection); addEventListener('offline', showConnection);
+// navigator.onLine can report false even when the app can reach Firebase. Avoid
+// showing a false warning at startup; respond only to actual connectivity events.
+addEventListener('online', () => showConnection(true));
+addEventListener('offline', () => showConnection(false));
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
