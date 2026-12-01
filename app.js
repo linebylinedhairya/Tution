@@ -18,12 +18,20 @@ const commitBatch = async ops => { const b = S.writeBatch(db); ops(b); setBusy(1
 document.addEventListener('click', e => {
   if (busyCount > 0 && e.target.closest('#app button, #app a.button-link')) { e.preventDefault(); e.stopPropagation(); }
 }, true);
-function showConnection() {
+// navigator.onLine is unreliable (some browsers say "offline" while the internet works),
+// so we only show the bar after a real network request fails.
+async function reallyOffline() {
+  try {
+    await fetch('icon.svg?ping=' + Date.now(), { cache: 'no-store' });
+    return false;
+  } catch (e) { return true; }
+}
+async function showConnection() {
   let bar = document.getElementById('offlineBar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'offlineBar'; bar.textContent = 'You are offline. Changes will not save until your internet is back.'; document.body.append(bar); }
-  bar.classList.toggle('on', navigator.onLine === false);
+  bar.classList.toggle('on', navigator.onLine === false ? await reallyOffline() : false);
 }
-addEventListener('online', showConnection); addEventListener('offline', showConnection); showConnection();
+addEventListener('online', showConnection); addEventListener('offline', showConnection);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
