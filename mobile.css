@@ -22,3 +22,28 @@ body{overscroll-behavior-y:none}
 /* The "Working…" and "offline" bars hide by sliding up, but their shadow stayed visible. Hide them fully. */
 #busyBar,#offlineBar{opacity:0;visibility:hidden;box-shadow:none;transition:transform .2s,opacity .2s,visibility .2s}
 #busyBar.on,#offlineBar.on{opacity:1;visibility:visible;box-shadow:0 10px 30px #141c3440}
+
+/* profile photos */
+.avatar{overflow:hidden}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.big-avatar{width:96px!important;height:96px!important;border-radius:24px!important;font-size:28px!important}
+.photo-edit{display:grid;place-items:center;margin:8px 0 4px}
+.user-mini[role=button]{cursor:pointer;border-radius:10px}
+.user-mini[role=button]:hover{background:#f7f8fb}
+.mobile-actions{display:flex;align-items:center;gap:6px}
+#mobileProfile{padding:2px;min-height:0;border-radius:50%}
+.slip-title>div{display:grid;gap:4px}
+.slip-photo{width:68px;height:68px;border-radius:10px;object-fit:cover;border:1px solid #e1e4e9;flex:none}
+
+/* centre logo replaces the "T" badge */
+.brand-logo{width:32px;height:32px;border-radius:9px;background:#fff;object-fit:contain;flex:none;box-shadow:0 2px 8px #1b274718}
+.connect-card .brand-logo,.pending-card .brand-logo{margin-bottom:20px;width:48px;height:48px;border-radius:13px}
+.loading .brand-logo{width:36px;height:36px}
+.login-art .brand-logo{box-shadow:none}
+
+/* two-line centre name */
+.brand .brand-name{display:grid;line-height:1.1;margin-left:0!important;color:inherit!important;font-size:15px;letter-spacing:-.4px}
+.brand .brand-name small{font:600 10px 'DM Sans',sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--blue);opacity:.9}
+.login-art .brand .brand-name small{color:#c7d0ff}
+.brand.compact .brand-name{font-size:14px}
+.connect-card h1{font-size:26px}

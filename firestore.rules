@@ -16,7 +16,12 @@ service cloud.firestore {
         && request.resource.data.role == 'pending'
         && request.resource.data.active == false;
       allow read: if isAdmin() || isAccountant() || (signedIn() && request.auth.uid == uid);
-      allow update: if isAdmin();
+      // Admin can edit anything. Any active user may change only their own profile photo.
+      allow update: if isAdmin()
+        || (activeUser() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
+            && request.resource.data.photo is string
+            && request.resource.data.photo.size() < 80000);
       allow delete: if isAdmin() && uid != request.auth.uid;
     }
 
@@ -40,7 +45,8 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId))
         && getAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.teacherId == uid
         && getAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.status == 'pending'
-        && getAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.endedAt == request.time;
+        && (getAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.endedAt == request.time
+            || getAfter(/databases/$(database)/documents/sessions/$(resource.data.sessionId)).data.get('timeEdited', false) == true);
     }
 
     match /sessions/{sessionId} {

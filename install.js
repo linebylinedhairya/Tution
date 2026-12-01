@@ -22,8 +22,8 @@
     bar.setAttribute('role', 'dialog');
     const text = mode === 'ios'
       ? 'To install: tap the <b>Share</b> button <span aria-hidden="true">⬆️</span>, then <b>Add to Home Screen</b>.'
-      : 'Add TuitionOS to your home screen. It opens like an app.';
-    bar.innerHTML = `<img src="icon-192.png" alt="" width="44" height="44"><div class="ib-text"><strong>Install TuitionOS</strong><span>${text}</span></div>${mode === 'ios' ? '' : '<button class="ib-go" type="button">Install</button>'}<button class="ib-x" type="button" aria-label="Not now">×</button>`;
+      : 'Add Integrity Center to your home screen. It opens like an app.';
+    bar.innerHTML = `<img src="icon-192.png" alt="" width="44" height="44"><div class="ib-text"><strong>Install Integrity Center</strong><span>${text}</span></div>${mode === 'ios' ? '' : '<button class="ib-go" type="button">Install</button>'}<button class="ib-x" type="button" aria-label="Not now">×</button>`;
     document.body.append(bar);
     bar.querySelector('.ib-x').onclick = () => { set(KEY_SNOOZE, String(Date.now() + 3 * 864e5)); hide(); };
     const go = bar.querySelector('.ib-go');
