@@ -1,0 +1,20 @@
+/* Phone-friendly touches + install banner */
+html{-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+body{overscroll-behavior-y:none}
+@media(max-width:760px){
+  input,select,textarea{font-size:16px!important} /* stops iPhone zooming into fields */
+  button,.nav-item,.table-action,.outline-button,.mini-approve,.mini-reject{min-height:44px}
+  .mini-approve,.mini-reject{padding:10px 12px;font-size:11px}
+  .primary,.secondary,.danger{padding:14px 16px}
+  .login-main{padding-top:64px}
+  .timer-display{font-size:clamp(44px,14vw,60px)}
+  .upi-dialog,.form-dialog{width:calc(100% - 20px)}
+  #toastHost{left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:none}
+}
+#installBar{position:fixed;z-index:150;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));max-width:460px;margin:0 auto;display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px 12px 12px 14px;box-shadow:0 14px 44px rgba(27,39,71,.22);animation:pop .25s ease}
+#installBar img{border-radius:10px;flex:none}
+#installBar .ib-text{flex:1;min-width:0;display:grid;gap:2px;font-size:12px;color:var(--muted);line-height:1.35}
+#installBar .ib-text strong{color:var(--ink);font-size:14px}
+#installBar .ib-go{border:0;background:var(--blue);color:#fff;border-radius:10px;padding:11px 16px;font-weight:700;min-height:44px}
+#installBar .ib-x{border:0;background:#f1f2f6;color:#576278;border-radius:50%;width:32px;height:32px;font-size:18px;flex:none}
+@media(max-width:760px){#installBar{bottom:calc(76px + env(safe-area-inset-bottom))}}
