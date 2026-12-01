@@ -138,6 +138,8 @@ function friendlyError(error) {
 }
 async function registerTeacher() {
   const name = prompt('Your full name'); if (!name?.trim()) return;
+  const phone = (prompt('Your phone number (the admin may call you)') || '').replace(/[^\d+ ]/g, '').trim().slice(0, 20);
+  if (!phone) { notice('A phone number is needed so the admin can reach you.', 'error'); return; }
   const email = prompt('Your email address'); if (!email?.trim()) return;
   const password = prompt('Create a password (at least 8 characters)'); if (!password) return;
   state.suppressAuth = true;
@@ -145,7 +147,7 @@ async function registerTeacher() {
     const normalizedEmail=email.trim().toLowerCase();
     const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
     await setDoc(doc(db, 'users', credential.user.uid), {
-      uid: credential.user.uid, name: name.trim(), email: normalizedEmail, role: 'pending', active: false, createdAt: serverTimestamp()
+      uid: credential.user.uid, name: name.trim(), email: normalizedEmail, role: 'pending', active: false, phone, createdAt: serverTimestamp()
     });
     await signOut(auth);
     notice('Access request sent. The admin must approve it before you can use TuitionOS.', 'success');
@@ -187,7 +189,7 @@ async function loadWorkspace() {
   renderWorkspace();
 }
 function renderPending() {
-  $('#app').innerHTML = `<main class="pending-shell"><section class="pending-card"><img class="brand-logo" src="icon-192.png" alt=""><div class="eyebrow">ACCESS REQUEST RECEIVED</div><h1>You’re on the list.</h1><p class="muted">Your admin needs to approve your account before you can enter hours or see centre records.</p><div class="profile-chip">${avatarHtml(state.profile,'')}<span><b>${esc(state.profile.name)}</b><small>${esc(state.profile.email)}</small></span><span class="pill amber">Waiting</span></div><button id="pendingOut" class="secondary full-width">Sign out</button><p class="tiny muted center">This page will update when the admin activates your account.</p></section></main>`;
+  $('#app').innerHTML = `<main class="pending-shell"><section class="pending-card"><img class="brand-logo" src="icon-192.png" alt=""><div class="eyebrow">ACCESS REQUEST RECEIVED</div>${state.profile.role==='rejected'?'<h1>Request declined.</h1><p class="muted">The admin did not approve this request. Please contact the centre if you think this is a mistake.</p>':'<h1>You’re on the list.</h1><p class="muted">Your admin needs to approve your account before you can enter hours or see centre records.</p>'}<div class="profile-chip">${avatarHtml(state.profile,'')}<span><b>${esc(state.profile.name)}</b><small>${esc(state.profile.email)}</small></span><span class="pill amber">${state.profile.role==='rejected'?'Declined':'Waiting'}</span></div><button id="pendingOut" class="secondary full-width">Sign out</button>${state.profile.role==='rejected'?'':'<p class="tiny muted center">This page will update when the admin activates your account.</p>'}</section></main>`;
   $('#pendingOut').onclick = () => signOut(auth);
 }
 
@@ -365,6 +367,7 @@ function renderAdmin() {
   const staff = users.filter(u => u.role === 'teacher' || u.role === 'accountant');
   const teachers = staff.filter(u => u.role === 'teacher');
   const pendingProfiles = users.filter(u => u.role === 'pending');
+  const declinedProfiles = users.filter(u => u.role === 'rejected');
   const pendingSessions = state.sessions.filter(s => s.status === 'pending');
   const monthPayroll = state.payroll.filter(p => p.month === state.month);
   const approvedMonth = state.sessions.filter(s => s.status === 'approved' && istMonth(s.startedAt) === state.month);
@@ -380,8 +383,9 @@ function renderAdmin() {
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">TEACHER FOLLOW-UPS</div><h2>Correction requests</h2></div></div>${state.corrections.filter(c=>c.status==='pending').map(c=>`<div class="list-row"><span class="list-main"><b>${esc(userById(c.teacherId)?.name||'Teacher')}</b><small>Session ${esc(c.sessionId)} · ${esc(c.reason)}</small></span><button class="outline-button resolve-request" data-id="${esc(c.id)}">Mark reviewed</button></div>`).join('')||'<div class="empty-card">No correction requests.</div>'}</section>`;
   } else if (state.tab === 'Team') {
     content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div>
-    ${isAdmin&&pendingProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">NEW REQUESTS</div><h2>Waiting for approval <span class="count-bubble">${pendingProfiles.length}</span></h2></div></div>${pendingProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)} · requested ${dateLabel(u.createdAt)}</small></span><select class="request-role" data-id="${esc(u.uid)}"><option value="teacher">Teacher</option><option value="accountant">Accountant</option></select><button class="primary small-button approve-user" data-id="${esc(u.uid)}">Approve access</button></div>`).join('')}</section>`:''}
-    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
+    ${isAdmin&&pendingProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">NEW REQUESTS</div><h2>Waiting for approval <span class="count-bubble">${pendingProfiles.length}</span></h2></div></div>${pendingProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)} · requested ${dateLabel(u.createdAt)}${u.phone?` · ${esc(u.phone)}`:' · no phone given'}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<select class="request-role" data-id="${esc(u.uid)}"><option value="teacher">Teacher</option><option value="accountant">Accountant</option></select><button class="danger small-button reject-user" data-id="${esc(u.uid)}">Reject</button><button class="primary small-button approve-user" data-id="${esc(u.uid)}">Approve access</button></div>`).join('')}</section>`:''}
+    ${isAdmin&&declinedProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">DECLINED</div><h2>Rejected requests <span class="count-bubble">${declinedProfiles.length}</span></h2></div></div>${declinedProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}${u.phone?` · ${esc(u.phone)}`:''}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<button class="secondary small-button reopen-user" data-id="${esc(u.uid)}">Reconsider</button><button class="danger small-button remove-user" data-id="${esc(u.uid)}">Remove</button></div>`).join('')}</section>`:''}
+    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
     ${staff.some(u=>u.role==='accountant')?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">PAYROLL ACCESS</div><h2>Accountants</h2></div></div>${staff.filter(u=>u.role==='accountant').map(u=>`<div class="list-row"><span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></span><span class="status ${u.active?'approved':'inactive'}">${u.active?'Active':'Disabled'}</span></div>`).join('')}</section>`:''}`;
   } else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
   else if (state.tab === 'Settings') content = renderSettings(isAdmin);
@@ -433,6 +437,9 @@ function bindAdminActions(isAdmin) {
   if ($('#payMonth')) $('#payMonth').onchange=()=>{state.month=$('#payMonth').value||currentMonth();renderWorkspace();};
   if ($('#approve-user')) $('#approve-user').onclick=approveProfile;
   $$('.approve-user').forEach(b=>b.onclick=()=>approveProfile(b.dataset.id));
+  $$('.reject-user').forEach(b=>b.onclick=()=>rejectProfile(b.dataset.id));
+  $$('.reopen-user').forEach(b=>b.onclick=()=>reopenProfile(b.dataset.id));
+  $$('.remove-user').forEach(b=>b.onclick=()=>removeProfile(b.dataset.id));
   $$('.edit-teacher').forEach(b=>b.onclick=()=>editTeacher(b.dataset.id));
   $$('.resolve-request').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'correctionRequests',b.dataset.id),{status:'reviewed',reviewedAt:serverTimestamp(),reviewedBy:state.user.uid});await loadWorkspace();}catch(e){notice(friendlyError(e),'error')}});
   if ($('#preparePayroll')) $('#preparePayroll').onclick=savePayrollDrafts;
@@ -449,10 +456,26 @@ function bindAdminActions(isAdmin) {
   $$('.approve-bulk').forEach(b=>b.onclick=()=>approveMany(b.dataset.ids.split(','),b.dataset.label));
   if ($('#backupNow')) $('#backupNow').onclick=()=>exportWorkbook(state.month);
 }
+async function rejectProfile(uid) {
+  const user = userById(uid); if (!user) return;
+  if (!confirm(`Reject ${user.name}'s request?\n\nThey will see that the request was declined. You can reconsider it later.`)) return;
+  try { await updateDoc(doc(db,'users',uid),{ role:'rejected', active:false, rejectedAt:serverTimestamp(), rejectedBy:state.user.uid }); await loadWorkspace(); notice('Request rejected.', 'success'); }
+  catch (e) { notice(friendlyError(e), 'error'); }
+}
+async function reopenProfile(uid) {
+  try { await updateDoc(doc(db,'users',uid),{ role:'pending', active:false }); await loadWorkspace(); notice('Moved back to waiting for approval.', 'success'); }
+  catch (e) { notice(friendlyError(e), 'error'); }
+}
+async function removeProfile(uid) {
+  const user = userById(uid); if (!user) return;
+  if (!confirm(`Remove ${user.name}'s request completely?\n\nTheir login (${user.email}) stays in Firebase Authentication until you delete it there.`)) return;
+  try { await deleteDoc(doc(db,'users',uid)); await loadWorkspace(); notice('Removed.', 'success'); }
+  catch (e) { notice(friendlyError(e), 'error'); }
+}
 async function approveProfile(uid) {
   const user = userById(uid); if (!user) return;
   const role = $(`.request-role[data-id="${CSS.escape(uid)}"]`)?.value || 'teacher';
-  const v = await formDialog({ eyebrow:'APPROVE ACCESS', title:`Set up ${user.name}`, intro: role==='teacher' ? 'These details decide pay and reminders.' : 'Accountants can view records and prepare payroll drafts.', fields: role==='teacher' ? teacherFields({}, {}, false) : [{ name:'rate', label:'Hourly rate (₹)', type:'number', value:state.settings.defaultRate||150, min:1, required:true }], submit:'Approve access' });
+  const v = await formDialog({ eyebrow:'APPROVE ACCESS', title:`Set up ${user.name}`, intro: role==='teacher' ? 'These details decide pay and reminders.' : 'Accountants can view records and prepare payroll drafts.', fields: role==='teacher' ? teacherFields({}, { phone:user.phone||'' }, false) : [{ name:'rate', label:'Hourly rate (₹)', type:'number', value:state.settings.defaultRate||150, min:1, required:true }], submit:'Approve access' });
   if (!v) return;
   const teacher = role === 'teacher';
   try {
