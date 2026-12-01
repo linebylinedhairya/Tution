@@ -1,12 +1,12 @@
-// Copy the Firebase web configuration from Project settings → Your apps.
+// Firebase web configuration for the TuitionOS project "tution-os".
 // These web config values identify the project; Firestore Security Rules protect the data.
 export const firebaseConfig = {
-  apiKey: "PASTE_FIREBASE_WEB_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_WEB_APP_ID"
+  apiKey: "AIzaSyCAiSglOidYYXb3_yk3C6O94Kgki455G_4",
+  authDomain: "tution-os.firebaseapp.com",
+  projectId: "tution-os",
+  storageBucket: "tution-os.firebasestorage.app",
+  messagingSenderId: "408604226012",
+  appId: "1:408604226012:web:a6a265a9dcec56a0639f19"
 };
 
 export const isFirebaseConfigured = !Object.values(firebaseConfig).some(value =>
