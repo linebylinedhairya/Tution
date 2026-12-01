@@ -1,5 +1,8 @@
-import { auth, db, isFirebaseConfigured, authApi, storeApi } from './firebase-client.js';
+import { app, auth, db, isFirebaseConfigured, authApi, storeApi } from './firebase-client.js';
 const { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } = authApi;
+const firebaseAppApi = isFirebaseConfigured
+  ? await import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js')
+  : null;
 
 // Every database call shows a "Saving / Loading…" bar and blocks double taps
 // (helps on a slow mobile connection).
@@ -382,7 +385,7 @@ function renderAdmin() {
     content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">TEACHER FOLLOW-UPS</div><h2>Correction requests</h2></div></div>${state.corrections.filter(c=>c.status==='pending').map(c=>`<div class="list-row"><span class="list-main"><b>${esc(userById(c.teacherId)?.name||'Teacher')}</b><small>Session ${esc(c.sessionId)} · ${esc(c.reason)}</small></span><button class="outline-button resolve-request" data-id="${esc(c.id)}">Mark reviewed</button></div>`).join('')||'<div class="empty-card">No correction requests.</div>'}</section>`;
   } else if (state.tab === 'Team') {
-    content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div>
+    content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><div class="row-actions">${isAdmin?'<button id="addTeacher" class="primary">Add teacher</button>':''}<span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div></div>
     ${isAdmin&&pendingProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">NEW REQUESTS</div><h2>Waiting for approval <span class="count-bubble">${pendingProfiles.length}</span></h2></div></div>${pendingProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)} · requested ${dateLabel(u.createdAt)}${u.phone?` · ${esc(u.phone)}`:' · no phone given'}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<select class="request-role" data-id="${esc(u.uid)}"><option value="teacher">Teacher</option><option value="accountant">Accountant</option></select><button class="danger small-button reject-user" data-id="${esc(u.uid)}">Reject</button><button class="primary small-button approve-user" data-id="${esc(u.uid)}">Approve access</button></div>`).join('')}</section>`:''}
     ${isAdmin&&declinedProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">DECLINED</div><h2>Rejected requests <span class="count-bubble">${declinedProfiles.length}</span></h2></div></div>${declinedProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}${u.phone?` · ${esc(u.phone)}`:''}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<button class="secondary small-button reopen-user" data-id="${esc(u.uid)}">Reconsider</button><button class="danger small-button remove-user" data-id="${esc(u.uid)}">Remove</button></div>`).join('')}</section>`:''}
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button> <button class="table-action delete-teacher" data-id="${esc(t.uid)}" style="color:var(--red)">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
@@ -436,6 +439,7 @@ function bindAdminActions(isAdmin) {
   $$('[data-jumpto]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.jumpto;renderWorkspace();});
   if ($('#payMonth')) $('#payMonth').onchange=()=>{state.month=$('#payMonth').value||currentMonth();renderWorkspace();};
   if ($('#approve-user')) $('#approve-user').onclick=approveProfile;
+  if ($('#addTeacher')) $('#addTeacher').onclick=addTeacherFromAdmin;
   $$('.approve-user').forEach(b=>b.onclick=()=>approveProfile(b.dataset.id));
   $$('.reject-user').forEach(b=>b.onclick=()=>rejectProfile(b.dataset.id));
   $$('.reopen-user').forEach(b=>b.onclick=()=>reopenProfile(b.dataset.id));
@@ -503,6 +507,54 @@ async function approveProfile(uid) {
     if (teacher && (v.upiId || v.phone)) await setDoc(doc(db,'teacherPrivate',uid),{ upiId:v.upiId||'', phone:v.phone||'', updatedAt:serverTimestamp(), updatedBy:state.user.uid },{ merge:true });
     await loadWorkspace(); notice(`${user.name} can now sign in.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
+}
+async function addTeacherFromAdmin() {
+  if (state.preview) { notice('Teacher invitations are available after Firebase is connected.'); return; }
+  if (state.profile?.role !== 'admin' || !app || !isFirebaseConfigured) return;
+  const v = await formDialog({
+    eyebrow:'NEW TEACHER',
+    title:'Add a teacher',
+    intro:'Enter their name and email. TuitionOS will send a link to set their own password. They will still need your approval before signing in.',
+    fields:[
+      { name:'name', label:'Full name', required:true },
+      { name:'email', label:'Email or Gmail address', type:'email', required:true },
+      { name:'phone', label:'Phone number (optional)', type:'tel', placeholder:'98765 43210' }
+    ],
+    submit:'Create account & send setup link'
+  });
+  if (!v) return;
+  const name=v.name.trim(), email=v.email.trim().toLowerCase();
+  if (!name || !email) { notice('Enter the teacher’s name and email.', 'error'); return; }
+
+  let inviteApp=null, inviteAuth=null, createdUser=null, profileCreated=false;
+  try {
+    // Use an isolated Firebase app so creating the teacher never signs out the admin.
+    inviteApp=firebaseAppApi.initializeApp(app.options, `teacher-invite-${crypto.randomUUID()}`);
+    inviteAuth=authApi.getAuth(inviteApp);
+    const inviteDb=storeApi.getFirestore(inviteApp);
+    const temporaryPassword=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');
+    const credential=await createUserWithEmailAndPassword(inviteAuth,email,temporaryPassword);
+    createdUser=credential.user;
+    await storeApi.setDoc(storeApi.doc(inviteDb,'users',createdUser.uid),{
+      uid:createdUser.uid, name, email, role:'pending', active:false,
+      phone:v.phone.trim().slice(0,20), createdAt:storeApi.serverTimestamp()
+    });
+    profileCreated=true;
+    await authApi.sendPasswordResetEmail(inviteAuth,email);
+    await loadWorkspace();
+    notice(`Account created for ${name}. They can set a TuitionOS password from the email link; approve their access when ready.`, 'success');
+  } catch (error) {
+    if (createdUser && !profileCreated) {
+      try { await authApi.deleteUser(createdUser); } catch {}
+    }
+    if (profileCreated) {
+      await loadWorkspace().catch(()=>{});
+      notice(`The pending account for ${name} was created, but Firebase could not send the password setup email. Check Firebase Authentication email settings and send a password reset link.`, 'error');
+    } else notice(friendlyError(error), 'error');
+  } finally {
+    if (inviteAuth?.currentUser) await authApi.signOut(inviteAuth).catch(()=>{});
+    if (inviteApp) await firebaseAppApi.deleteApp(inviteApp).catch(()=>{});
+  }
 }
 async function editTeacher(uid) {
   const t = userById(uid); if (!t) return;
