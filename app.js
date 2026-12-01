@@ -26,7 +26,7 @@ function showConnection() {
 addEventListener('online', showConnection); addEventListener('offline', showConnection); showConnection();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-import { money, getTime, istDay, istMonth, calculatePayroll, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
+import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -86,6 +86,9 @@ const teacherFields = (t = {}, privateRow = {}, includeActive = false) => [
   { name:'defaultHours', label:'Usual class hours per day', type:'number', value:t.defaultHours ?? 3, min:0.5, step:0.5, required:true },
   { name:'shiftStart', label:'Usual class start time', type:'time', value:t.shiftStart || '09:00', required:true },
   { name:'workDays', label:'Usual teaching days', type:'days', value:t.workDays || [1,2,3,4,5,6] },
+  { name:'employeeId', label:'Employee ID', value:t.employeeId || '', placeholder:'ICFLB-009' },
+  { name:'designation', label:'Designation', value:t.designation || 'Teacher' },
+  { name:'joinDate', label:'Date of joining', type:'date', value:t.joinDate || '' },
   { name:'department', label:'Subject / department', value:t.department || '' },
   { name:'upiId', label:'UPI ID (only the admin can see this)', value:privateRow.upiId || '', placeholder:'name@upi' },
   ...(includeActive ? [{ name:'active', label:'Teacher can sign in (untick to disable access)', type:'checkbox', value:t.active !== false }] : [])
@@ -147,7 +150,7 @@ async function loadWorkspace() {
   state.profile = profileSnap.data();
   if (!state.profile.active || state.profile.role === 'pending') { renderPending(); return; }
   if (state.profile.role === 'teacher') {
-    state.settings = { centreName:'Integrity Center for Learning', defaultRate:150 };
+    state.settings = { centreName:CENTRE_DEFAULT.name, defaultRate:150 };
     const active = await getDoc(doc(db, 'activeSessions', state.user.uid)); state.live = active.exists() ? { id: active.data().sessionId, ...active.data() } : null;
     const sessions = await getDocs(query(collection(db, 'sessions'), where('teacherId', '==', state.user.uid)));
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.startedAt)-getTime(a.startedAt));
@@ -166,7 +169,7 @@ async function loadWorkspace() {
     state.live = live.docs.map(d => ({ id: d.id, ...d.data() }));
     state.corrections = corrections.docs.map(d => ({ id: d.id, ...d.data() }));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() }));
-    state.settings = config.exists() ? config.data() : { centreName: 'TuitionOS Centre', defaultRate: 150 };
+    state.settings = config.exists() ? config.data() : { centreName: CENTRE_DEFAULT.name, defaultRate: 150 };
     if (state.profile.role === 'admin') {
       const privateRows = await getDocs(collection(db, 'teacherPrivate'));
       state.privateTeachers = privateRows.docs.map(d => ({ uid: d.id, ...d.data() }));
@@ -321,7 +324,7 @@ function renderPayroll(teachers, isAdmin) {
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">PAYMENT TRACKER</div><h2>Approved salaries</h2></div></div>${state.payroll.filter(p=>p.month===state.month&&p.status==='approved').map(p=>{const t=userById(p.teacherId)||teachers.find(x=>x.uid===p.teacherId);const vpa=state.privateTeachers.find(x=>x.uid===p.teacherId)?.upiId||'';return `<div class="list-row"><span class="list-main"><b>${esc(t?.name||p.teacherName)}</b><small>${esc(vpa||'Add a teacher UPI ID in Team settings')}</small></span><strong>${money(p.netSalary)}</strong>${p.paid?`<span class="status paid">Paid</span><small>${esc(p.utr||'')}</small>`:`${isAdmin?`<button class="outline-button upi-button" data-id="${esc(p.teacherId)}">Pay by UPI</button><button class="table-action mark-paid" data-id="${esc(p.teacherId)}">Mark paid</button>`:'<span class="status approved">Approved</span>'}`}</div>`}).join('')||'<div class="empty-card">Approve the salary month to start payment tracking.</div>'}</section>`;
 }
 function renderSettings(isAdmin) {
-  return `<div class="page-head"><div><div class="eyebrow">CENTRE PREFERENCES</div><h1>Settings</h1><p class="muted">A few details to make TuitionOS yours.</p></div></div><div class="settings-grid"><section class="panel"><div class="eyebrow">CENTRE</div><h2>Centre details</h2><form id="centreForm" class="form-stack"><label>Centre name<input name="centreName" value="${esc(state.settings.centreName||'Integrity Center for Learning')}"></label><label>Default hourly rate<input name="defaultRate" type="number" min="1" value="${Number(state.settings.defaultRate||150)}"></label><button class="primary" ${isAdmin?'':'disabled'}>Save settings</button></form></section><section class="panel"><div class="eyebrow">ACCESS</div><h2>Admin login</h2><p class="muted">Admin email: ${esc(state.profile.email)}. Change it through Firebase account security so the new address is verified.</p><p class="small">Only this admin role can approve teacher access, class hours, salaries and UPI payments.</p></section><section class="panel"><div class="eyebrow">SAFETY COPY</div><h2>Download records</h2><p class="muted">Keep your own copy of the current month’s Excel summary in a safe place. ${state.settings.lastBackupAt?`Last backup: ${dateLabel(state.settings.lastBackupAt,{year:'numeric'})}.`:'No backup downloaded yet.'}</p><button id="settingsExport" class="secondary">Download monthly Excel</button></section></div><div class="build-foot">Currency: Indian rupees · Time zone: India Standard Time · Version 1.0</div>`;
+  return `<div class="page-head"><div><div class="eyebrow">CENTRE PREFERENCES</div><h1>Settings</h1><p class="muted">A few details to make TuitionOS yours.</p></div></div><div class="settings-grid"><section class="panel"><div class="eyebrow">CENTRE</div><h2>Centre details</h2><form id="centreForm" class="form-stack"><label>Centre name<input name="centreName" value="${esc(state.settings.centreName||CENTRE_DEFAULT.name)}"></label><label>Address on salary slips<input name="centreAddress" value="${esc(state.settings.centreAddress??CENTRE_DEFAULT.address)}"></label><label>Phone on slips<input name="centrePhone" value="${esc(state.settings.centrePhone??CENTRE_DEFAULT.phone)}"></label><label>Email on slips<input name="centreEmail" type="email" value="${esc(state.settings.centreEmail??CENTRE_DEFAULT.email)}"></label><label>Default hourly rate<input name="defaultRate" type="number" min="1" value="${Number(state.settings.defaultRate||150)}"></label><button class="primary" ${isAdmin?'':'disabled'}>Save settings</button></form></section><section class="panel"><div class="eyebrow">ACCESS</div><h2>Admin login</h2><p class="muted">Admin email: ${esc(state.profile.email)}. Change it through Firebase account security so the new address is verified.</p><p class="small">Only this admin role can approve teacher access, class hours, salaries and UPI payments.</p></section><section class="panel"><div class="eyebrow">SAFETY COPY</div><h2>Download records</h2><p class="muted">Keep your own copy of the current month’s Excel summary in a safe place. ${state.settings.lastBackupAt?`Last backup: ${dateLabel(state.settings.lastBackupAt,{year:'numeric'})}.`:'No backup downloaded yet.'}</p><button id="settingsExport" class="secondary">Download monthly Excel</button></section></div><div class="build-foot">Currency: Indian rupees · Time zone: India Standard Time · Version 1.0</div>`;
 }
 function renderTeacherPayslips() {
   const rows = state.payroll.filter(p=>p.status==='approved').map(p=>`<div class="list-row"><span class="list-main"><b>${esc(p.month)}</b><small>${money(p.netSalary)} net salary</small></span><button class="outline-button teacher-slip" data-id="${esc(p.id)}">View payslip</button></div>`).join('');
@@ -358,7 +361,7 @@ async function approveProfile(uid) {
   if (!v) return;
   const teacher = role === 'teacher';
   try {
-    await updateDoc(doc(db,'users',uid),{ role, active:true, rate:Math.round(v.rate), defaultHours:teacher?v.defaultHours:null, shiftStart:teacher?v.shiftStart:null, workDays:teacher?(v.workDays.length?v.workDays:[1,2,3,4,5,6]):null, department:teacher?v.department:'', designation:teacher?'Teacher':'Accountant', approvedAt:serverTimestamp(), approvedBy:state.user.uid });
+    await updateDoc(doc(db,'users',uid),{ role, active:true, rate:Math.round(v.rate), defaultHours:teacher?v.defaultHours:null, shiftStart:teacher?v.shiftStart:null, workDays:teacher?(v.workDays.length?v.workDays:[1,2,3,4,5,6]):null, department:teacher?v.department:'', employeeId:teacher?v.employeeId:'', joinDate:teacher?v.joinDate:'', designation:teacher?(v.designation||'Teacher'):'Accountant', approvedAt:serverTimestamp(), approvedBy:state.user.uid });
     if (teacher && v.upiId) await setDoc(doc(db,'teacherPrivate',uid),{ upiId:v.upiId, updatedAt:serverTimestamp(), updatedBy:state.user.uid },{ merge:true });
     await loadWorkspace(); notice(`${user.name} can now sign in.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
@@ -368,9 +371,9 @@ async function editTeacher(uid) {
   const priv = state.privateTeachers.find(p=>p.uid===uid) || {};
   const v = await formDialog({ eyebrow:'TEACHER SETTINGS', title:t.name, fields:teacherFields(t, priv, true), submit:'Save changes' });
   if (!v) return;
-  if (state.preview) { Object.assign(t,{ rate:v.rate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, active:v.active }); renderAdmin(); notice('Saved (demo).','success'); return; }
+  if (state.preview) { Object.assign(t,{ rate:v.rate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active }); renderAdmin(); notice('Saved (demo).','success'); return; }
   try {
-    await updateDoc(doc(db,'users',uid),{ rate:Math.round(v.rate), defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6], department:v.department, active:v.active, updatedAt:serverTimestamp(), updatedBy:state.user.uid });
+    await updateDoc(doc(db,'users',uid),{ rate:Math.round(v.rate), defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6], department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active, updatedAt:serverTimestamp(), updatedBy:state.user.uid });
     await setDoc(doc(db,'teacherPrivate',uid),{ upiId:v.upiId, updatedAt:serverTimestamp(), updatedBy:state.user.uid },{ merge:true });
     await loadWorkspace(); notice('Teacher settings saved.','success');
   } catch(e){ notice(friendlyError(e),'error'); }
@@ -456,7 +459,7 @@ async function reviewSession(id, status) {
 async function saveSettings(event) {
   event.preventDefault(); if(state.profile.role!=='admin')return;
   const data=Object.fromEntries(new FormData(event.currentTarget));
-  try{await setDoc(doc(db,'settings','centre'),{centreName:data.centreName.trim(),defaultRate:Number(data.defaultRate)||150,updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});state.settings={...state.settings,centreName:data.centreName.trim(),defaultRate:Number(data.defaultRate)||150};renderWorkspace();notice('Centre settings saved.','success')}
+  try{await setDoc(doc(db,'settings','centre'),{centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150,updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});state.settings={...state.settings,centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150};renderWorkspace();notice('Centre settings saved.','success')}
   catch(e){notice(friendlyError(e),'error')}
 }
 function updateEstimate(card) {
@@ -507,10 +510,24 @@ async function markPaid(uid) {
   catch(e){notice(friendlyError(e),'error')}
 }
 
+function centreInfo() {
+  return { name: state.settings.centreName || CENTRE_DEFAULT.name, address: state.settings.centreAddress ?? CENTRE_DEFAULT.address, phone: state.settings.centrePhone ?? CENTRE_DEFAULT.phone, email: state.settings.centreEmail ?? CENTRE_DEFAULT.email };
+}
+function paymentDateIso(payroll) { return payroll.paidAt ? istDay(payroll.paidAt) : nextMonthFirst(payroll.month); }
+function dmy(iso) { if (!iso) return '—'; const [y,m,d]=String(iso).slice(0,10).split('-').map(Number); return new Intl.DateTimeFormat('en-IN',{timeZone:'UTC',day:'2-digit',month:'short',year:'numeric'}).format(new Date(Date.UTC(y,m-1,d))); }
 function buildSlip(teacher, payroll, sessions = state.sessions) {
   const approved=sessions.filter(s=>s.teacherId===teacher.uid&&s.status==='approved'&&istMonth(s.startedAt)===payroll.month);
-  const days=new Set(approved.filter(s=>s.sessionType==='regular').map(s=>istDay(s.startedAt))).size;
-  return `<article class="salary-slip"><header><div class="slip-brand">INTEGRITY<br><b>CENTER FOR LEARNING</b></div><div class="slip-centre">${esc(state.settings.centreName||'INTEGRITY CENTER FOR LEARNING')}<br><span>Teacher salary statement</span></div></header><div class="slip-title"><h1>SALARY SLIP</h1><span>For ${esc(payroll.period||payPeriod(payroll.month))}</span></div><div class="slip-meta"><div><small>EMPLOYEE NAME</small><b>${esc(teacher.name||payroll.teacherName)}</b></div><div><small>EMPLOYEE ID</small><b>${esc(teacher.employeeId||payroll.employeeId||'—')}</b></div><div><small>DEPARTMENT</small><b>${esc(teacher.department||payroll.department||'—')}</b></div><div><small>DATE OF JOINING</small><b>${esc(teacher.joinDate||'—')}</b></div><div><small>HOURLY RATE</small><b>${money(payroll.rate||teacher.rate)}/hr</b></div><div><small>PRESENT DAYS</small><b>${days}</b></div><div><small>REGULAR HOURS</small><b>${Number(payroll.regularHours||0).toFixed(2)} h</b></div><div><small>EXTRA-CLASS HOURS</small><b>${Number(payroll.extraHours||0).toFixed(2)} h</b></div></div><div class="slip-columns"><section><h3>EARNINGS</h3><div class="slip-line"><span>Basic salary (${Number(payroll.regularHours||0).toFixed(2)} h)</span><b>${money(payroll.basicSalary)}</b></div><div class="slip-line"><span>Extra-class earnings (${Number(payroll.extraHours||0).toFixed(2)} h)</span><b>${money(payroll.extraClassEarnings)}</b></div><div class="slip-line"><span>Performance incentive</span><b>${money(payroll.incentive)}</b></div><div class="slip-line"><span>Other earnings</span><b>${money(payroll.otherEarnings)}</b></div><div class="slip-total"><span>Total earnings</span><b>${money(payroll.totalEarnings)}</b></div></section><section><h3>DEDUCTIONS</h3><div class="slip-line"><span>Leave without pay</span><b>${money(payroll.leaveWithoutPay)}</b></div><div class="slip-line"><span>Other deductions</span><b>${money(payroll.otherDeductions)}</b></div><div class="slip-total"><span>Total deductions</span><b>${money(payroll.totalDeductions)}</b></div></section></div><div class="net-salary"><span>NET SALARY</span><strong>${money(payroll.netSalary)}</strong></div><p class="words"><b>Net salary in words:</b> ${esc(rupeesInWords(payroll.netSalary))}</p><footer><span>Employee signature ____________________</span><span>Authorised signature ____________________</span></footer><p class="slip-generated">Computer generated payslip · TuitionOS</p></article>`;
+  const days=payroll.presentDays ?? new Set(approved.filter(s=>s.sessionType==='regular').map(s=>istDay(s.startedAt))).size;
+  const c = centreInfo(); const [l1,l2] = slipHeading(c.name);
+  const other = (payroll.extraClassEarnings||0) + (payroll.otherEarnings||0);
+  const line = (label, value) => `<div class="slip-line"><span>${label}</span><b>${money(value)}</b></div>`;
+  const meta = (label, value) => `<div><small>${label}</small><b>${esc(value)}</b></div>`;
+  return `<article class="salary-slip"><header><div class="slip-brand">${esc(l1)}<br><b>${esc(l2)}</b></div><div class="slip-centre">${esc(c.address)}<br><span>☎ ${esc(c.phone)} &nbsp;|&nbsp; ✉ ${esc(c.email)}</span></div></header><div class="slip-title"><h1>SALARY SLIP</h1><span>For the Month of: ${esc(payroll.period||payPeriod(payroll.month))}</span></div>
+  <div class="slip-meta">${meta('EMPLOYEE NAME',teacher.name||payroll.teacherName)}${meta('DATE OF JOINING',dmy(teacher.joinDate))}${meta('EMPLOYEE ID',teacher.employeeId||payroll.employeeId||'—')}${meta('TOTAL WORKING HRS',Number(payroll.regularHours||0).toFixed(2))}${meta('DEPARTMENT',teacher.department||payroll.department||'—')}${meta('PRESENT DAYS',days)}${meta('DESIGNATION',teacher.designation||payroll.designation||'Teacher')}${meta('PAYMENT DATE',dmy(paymentDateIso(payroll)))}${meta('PAY SCALE / HR',money(payroll.rate||teacher.rate))}</div>
+  <div class="slip-columns"><section><h3>EARNINGS</h3>${line('Basic Salary',payroll.basicSalary)}${line('Performance Incentive',payroll.incentive)}${line('Other Earnings'+((payroll.extraHours||0)?` (incl. ${Number(payroll.extraHours).toFixed(2)} h extra classes)`:''),other)}<div class="slip-total"><span>TOTAL EARNINGS</span><b>${money(payroll.totalEarnings)}</b></div></section><section><h3>DEDUCTIONS</h3>${line('Leave Without Pay',payroll.leaveWithoutPay)}${line('Other Deductions',payroll.otherDeductions)}<div class="slip-total"><span>TOTAL DEDUCTIONS</span><b>${money(payroll.totalDeductions)}</b></div></section></div>
+  <div class="net-salary"><span>NET SALARY</span><strong>${money(payroll.netSalary)}</strong></div><p class="words"><b>Net Salary in Words:</b> ${esc(rupeesInWords(payroll.netSalary).replace(/ Rupees Only$/,'').replace(/(Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety) (One|Two|Three|Four|Five|Six|Seven|Eight|Nine)/g,'$1-$2'))} only</p>
+  <div class="slip-columns"><section><h3>DETAILED SUMMARY</h3>${line('Gross Salary',payroll.totalEarnings)}${line('Total Deductions',payroll.totalDeductions)}${line('Net Salary',payroll.netSalary)}</section><section></section></div>
+  <footer><span>Employee Signature ____________________</span><span>Date ____________</span><span>Authorised Signature ____________________</span></footer><p class="slip-generated">This is a computer generated payslip.</p></article>`;
 }
 function printSlip(uid, selected) {
   const teacher=userById(uid)||state.profile;
@@ -530,30 +547,27 @@ async function stampBackup() {
 function exportWorkbook(month) {
   const teachers=state.users.filter(u=>u.active&&u.role==='teacher');
   if(!teachers.length){notice('There are no approved teachers yet.');return;}
-  const rows=[['For the Month of','Employee Name','Employee ID','Department','Designation','Date of Joining','Pay Period','Present Days','Payment Date','Pay scale/hr','Working hrs/day','Regular working hrs','Extra-class hrs','Basic Salary','Performance Incentive','Extra-class Earnings','Other Earnings','Leave Without Pay','Other Deductions','Total Earnings','Total Deductions','Net Salary','Status']];
-  for(const t of teachers){
-    const p=state.payroll.find(x=>x.month===month&&x.teacherId===t.uid)||calculatePayroll({sessions:state.sessions,rate:t.rate||150,month,...adjustmentFor(t.uid)});
-    const approved=state.sessions.filter(s=>s.teacherId===t.uid&&s.status==='approved'&&istMonth(s.startedAt)===month);
-    const days=new Set(approved.filter(s=>s.sessionType==='regular').map(s=>istDay(s.startedAt))).size;
-    rows.push([month,t.name,t.employeeId||'',t.department||'',t.designation||'Teacher',t.joinDate||'',payPeriod(month),days,'',t.rate||150,t.defaultHours||3,p.regularHours,p.extraHours,p.basicSalary,p.incentive,p.extraClassEarnings,p.otherEarnings,p.leaveWithoutPay,p.otherDeductions,p.totalEarnings,p.totalDeductions,p.netSalary,p.status||'draft']);
-  }
+  const rows=teachers.map(t=>{
+    const saved=state.payroll.find(x=>x.month===month&&x.teacherId===t.uid);
+    const p=saved||{...calculatePayroll({sessions:state.sessions,rate:t.rate||150,month,...adjustmentFor(t.uid)}),period:payPeriod(month),month};
+    return {teacher:t,payroll:{...p,period:p.period||payPeriod(month),month},paymentDate:paymentDateIso({...p,month})};
+  });
   const sessRows=[['Teacher','Date','Type','Started','Ended','Hours','Status','Note','Closed by admin']];
   for(const x of state.sessions.filter(q=>istMonth(q.startedAt)===month))sessRows.push([x.teacherName,dateLabel(x.startedAt,{year:'numeric'}),x.sessionType==='extra'?'Extra class':'Regular',timeLabel(x.startedAt),timeLabel(x.endedAt),Number((sessionMinutesSafe(x)/60).toFixed(2)),statusLabel(x.status),x.note||'',x.closedByAdmin?'Yes':'']);
+  const built=buildPayrollSheets({rows,month,centre:centreInfo()});
+  const toSheet=sh=>{const ws={};let maxR=1,maxC=0;for(const [addr,cell] of Object.entries(sh.cells)){ws[addr]=cell;const d=XLSX.utils.decode_cell(addr);maxR=Math.max(maxR,d.r);maxC=Math.max(maxC,d.c);}ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:maxR,c:maxC}});ws['!cols']=sh.cols.map(w=>({wch:w}));if(sh.merges?.length)ws['!merges']=sh.merges.map(m=>XLSX.utils.decode_range(m));return ws;};
   if(!window.XLSX){
+    const header=Object.keys(built.sheet1.cells).filter(a=>/^[A-Z]1$/.test(a)).map(a=>built.sheet1.cells[a].v);
+    const data=[header];rows.forEach((_,i)=>data.push(header.map((_,c)=>{const cell=built.sheet1.cells[String.fromCharCode(65+c)+(i+2)];return cell?.z?.includes('yy')?dmy(new Date(Math.round((cell.v-25569)*86400000)).toISOString().slice(0,10)):cell?.v??''})));
     const csv=r=>r.map(row=>row.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
-    const blob=new Blob(['\ufeff'+csv(rows)+'\r\n\r\n'+csv(sessRows)],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`TuitionOS-Payroll-${month}.csv`;a.click();
+    const blob=new Blob(['﻿'+csv(data)+'\r\n\r\n'+csv(sessRows)],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`TuitionOS-Payroll-${month}.csv`;a.click();
     notice('Excel could not load (no internet), so a CSV backup was downloaded. It opens in Excel too.','success');stampBackup();return;
   }
-  const wb=XLSX.utils.book_new(); const ws=XLSX.utils.aoa_to_sheet(rows); ws['!cols']=[{wch:15},{wch:28},{wch:16},{wch:20},{wch:16},{wch:16},{wch:18},{wch:13},{wch:15},{wch:14},{wch:15},{wch:18},{wch:17},{wch:15},{wch:20},{wch:20},{wch:16},{wch:17},{wch:17},{wch:16},{wch:17},{wch:15},{wch:14}];
-  XLSX.utils.book_append_sheet(wb,ws,'Sheet1');
-  for(const t of teachers){
-    const p=state.payroll.find(x=>x.month===month&&x.teacherId===t.uid)||calculatePayroll({sessions:state.sessions,rate:t.rate||150,month,...adjustmentFor(t.uid)});
-    const safeName=(t.name||'Teacher').replace(/[\\/?*\[\]:]/g,'').slice(0,22)||'Teacher';
-    const slip=[['INTEGRITY CENTER FOR LEARNING'],['SALARY SLIP',`For ${p.period||payPeriod(month)}`],['Employee Name',t.name],['Employee ID',t.employeeId||''],['Department',t.department||''],['Designation',t.designation||'Teacher'],['Hourly rate',p.rate||t.rate||150],['Regular hours',p.regularHours],['Extra-class hours',p.extraHours],['Present days',p.presentDays],[],['EARNINGS','Amount'],['Basic Salary',p.basicSalary],['Extra-class Earnings',p.extraClassEarnings],['Performance Incentive',p.incentive],['Other Earnings',p.otherEarnings],['TOTAL EARNINGS',p.totalEarnings],[],['DEDUCTIONS','Amount'],['Leave Without Pay',p.leaveWithoutPay],['Other Deductions',p.otherDeductions],['TOTAL DEDUCTIONS',p.totalDeductions],[],['NET SALARY',p.netSalary],['Net Salary in Words',rupeesInWords(p.netSalary)]];
-    XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(slip),safeName);
-  }
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,toSheet(built.sheet1),'Sheet1');
+  for(const slip of built.slips)XLSX.utils.book_append_sheet(wb,toSheet(slip),slip.name);
   const sessSheet=XLSX.utils.aoa_to_sheet(sessRows);sessSheet['!cols']=[{wch:26},{wch:14},{wch:13},{wch:10},{wch:10},{wch:8},{wch:17},{wch:28},{wch:14}];XLSX.utils.book_append_sheet(wb,sessSheet,'All sessions');
-  XLSX.writeFile(wb,`TuitionOS-Payroll-${month}.xlsx`); notice('Excel workbook downloaded.','success'); stampBackup();
+  XLSX.writeFile(wb,`TuitionOS-Payroll-${month}.xlsx`); notice('Excel workbook downloaded (same layout as your salary-slip file).','success'); stampBackup();
 }
 
 function renderDemoLogin() {
@@ -565,7 +579,7 @@ function renderDemoLogin() {
 function setupDemo(role) {
   state.preview=true;state.tab=role==='admin'?'Overview':'My hours';state.month=currentMonth();
   state.profile={uid:'demo-'+role,name:role==='admin'?'Centre Admin':'Pallavi P. Muley',email:`${role}@demo.tuitionos`,role,active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics'};
-  state.user={uid:state.profile.uid};state.settings={centreName:'Integrity Center for Learning',defaultRate:150};
+  state.user={uid:state.profile.uid};state.settings={centreName:CENTRE_DEFAULT.name,defaultRate:150};
   const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Pallavi P. Muley',sessionType:type,status,note:type==='extra'?'Extra revision class':'Grade 8 Mathematics',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
   state.sessions=[mk('s1',1,3,'regular'),mk('s2',2,2.5,'regular'),mk('s3',3,1.5,'extra'),mk('s4',4,3,'regular'),mk('s5',0,2,'extra','pending')];
   state.users=[{uid:'demo-teacher',name:'Pallavi P. Muley',email:'pallavi@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Nikhil S. Yadav',email:'nikhil@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
@@ -587,7 +601,6 @@ else onAuthStateChanged(auth, async user => {
 function bindDemoControls(){
   $$('.approve-session').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.id);if(s)s.status='approved';renderAdmin()});
   $$('.reject-session').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.id);if(s)s.status='rejected';renderAdmin()});
-  $$('.slip-button').forEach(b=>b.onclick=()=>notice('In the real app, this opens the printable salary slip.'));
   if($('#exportExcel'))$('#exportExcel').onclick=()=>notice('Excel export is available after Firebase is connected.');
   if($('#preparePayroll'))$('#preparePayroll').onclick=()=>notice('Payroll drafts are saved in the connected Firebase app.');
   if($('#approvePayroll'))$('#approvePayroll').onclick=()=>notice('Payroll approval is available in the connected app.');

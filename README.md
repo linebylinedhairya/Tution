@@ -11,6 +11,8 @@ The Firebase web config is not secret; the security rules protect the data. Neve
 
 ## What's new in this version
 
+- **Matches the centre's salary-slip workbook:** the printed slip and the Excel download use the same layout as `Integrity_Center_for_Learning_Salary_Slip_Editable.xlsx` (`Sheet1` with the same 18 columns and formulas, plus one slip sheet per teacher). Extra-class pay is included in *Other Earnings*, as in your sheet. Address, phone and email on the slip are editable under Settings.
+- Teacher form now has **Employee ID, Designation and Date of joining**.
 - The preview opens instantly (Firebase only downloads when it is connected).
 - **Admin can close a forgotten timer** (Overview → Classes in progress → Close timer). It goes to Approvals marked "closed by admin".
 - **Teacher reminders:** "haven't logged today's class" and "your timer has been running longer than usual".

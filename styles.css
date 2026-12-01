@@ -27,3 +27,4 @@
 span.table-alert{display:inline}
 .panel-heading .row-actions{flex-wrap:wrap}
 .table-sub{display:block}
+.slip-meta>div:last-child:nth-child(4n+1){grid-column:1/-1}@media(max-width:700px){.slip-meta>div:last-child:nth-child(2n+1){grid-column:1/-1}}
