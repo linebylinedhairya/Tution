@@ -29,7 +29,7 @@ addEventListener('online', () => showConnection(true));
 addEventListener('offline', () => showConnection(false));
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
+import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, paidMinutes, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -216,19 +216,20 @@ function renderTeacher() {
   const shouldRemind = !hasToday && workDays.includes(weekday) && localNow >= (profile.shiftStart || '09:00');
   const liveMins = state.live ? Math.max(0, Math.floor((Date.now() - getTime(state.live.startedAt).getTime())/60000)) : 0;
   const runLong = Boolean(state.live) && liveMins > Number(profile.defaultHours||3)*60 + 30;
-  const historyRows = history.map(s => `<tr><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)} – ${timeLabel(s.endedAt)}</td><td>${durationLabel(sessionMinutesSafe(s))}</td><td><span class="status ${esc(s.status)}">${statusLabel(s.status)}</span></td><td>${s.status==='rejected'?`<button class="table-action request-correction" data-id="${esc(s.id)}">Ask admin</button>`:''}</td></tr>`).join('');
+  const historyRows = history.map(s => `<tr><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)} – ${timeLabel(s.endedAt)}${s.timeEdited?'<small class="table-sub">time entered by you</small>':''}</td><td>${durationLabel(sessionMinutesSafe(s))}<small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small></td><td><span class="status ${esc(s.status)}">${statusLabel(s.status)}</span></td><td>${s.status==='rejected'?`<button class="table-action request-correction" data-id="${esc(s.id)}">Ask admin</button>`:''}</td></tr>`).join('');
   const content = `<div class="page-head"><div><div class="eyebrow">${dateLabel(new Date(),{weekday:'long',month:'long',day:'numeric'})}</div><h1>Good ${greeting()}, ${esc(profile.name.split(' ')[0])}</h1><p class="muted">Your hours are reviewed by the centre admin before they count toward payroll.</p></div><span class="pill soft">₹${Number(profile.rate||150).toLocaleString('en-IN')} / hour</span></div>
-  ${runLong?`<div class="reminder amber-reminder"><span class="reminder-icon">!</span><div><b>Your class timer is still running</b><p>It has been running ${durationLabel(liveMins)}, longer than your usual ${Number(profile.defaultHours||3)} h. If you have finished, tap “I’ve left class”. If you forgot earlier, ask the admin to close it for you.</p></div></div>`:''}
+  ${runLong?`<div class="reminder amber-reminder"><span class="reminder-icon">!</span><div><b>Your class timer is still running</b><p>It has been running ${durationLabel(liveMins)}, longer than your usual ${Number(profile.defaultHours||3)} h. If you have finished, tap “I’ve left class”. If you left earlier, tap “I left earlier” and enter your real end time.</p></div></div>`:''}
   ${shouldRemind?`<div class="reminder"<span class="reminder-icon">◷</span><div><b>Haven’t logged today’s class yet?</b><p>Your usual start time is ${esc(profile.shiftStart || '09:00')}. Start your timer when your class begins.</p></div></div>`:''}
-  <div class="teacher-grid"><section class="panel timer-panel"><div class="panel-top"><div><div class="eyebrow">TODAY’S CLASS TIME</div><h2>${state.live?'Your class is in progress':'Ready when you are'}</h2></div><span class="live-dot ${state.live?'on':''}"></span></div>${state.live?`<div class="timer-display" id="timerDisplay">${durationLabel(liveMins)}</div><p class="muted">Started ${timeLabel(state.live.startedAt)} · ${state.live.sessionType==='extra'?'Extra class':'Regular hours'}</p><button id="endClass" class="danger full-width">I’ve left class <span>↗</span></button><p class="tiny muted center">Your end time will be recorded now and sent for review.</p>`:`<div class="timer-icon">◷</div><p class="muted">Tap when you enter class. TuitionOS will time the session for you.</p><label class="field-label">What are you teaching?<select id="sessionType"><option value="regular">Regular class</option><option value="extra">Extra class</option></select></label><label class="field-label">Class note <span class="optional">optional</span><input id="sessionNote" maxlength="120" placeholder="e.g. Grade 9 Mathematics"></label><button id="startClass" class="primary full-width">I’m in class now <span>→</span></button>`}</section>
+  <div class="teacher-grid"><section class="panel timer-panel"><div class="panel-top"><div><div class="eyebrow">TODAY’S CLASS TIME</div><h2>${state.live?'Your class is in progress':'Ready when you are'}</h2></div><span class="live-dot ${state.live?'on':''}"></span></div>${state.live?`<div class="timer-display" id="timerDisplay">${durationLabel(liveMins)}</div><p class="muted">Started ${timeLabel(state.live.startedAt)} · ${state.live.sessionType==='extra'?'Extra class':'Regular hours'}</p><button id="endClass" class="danger full-width">I’ve left class <span>↗</span></button><p class="tiny muted center">Your end time will be recorded now and sent for review.</p><button id="fixEnd" class="text-button full-width" type="button">I left earlier. Set my end time</button>`:`<div class="timer-icon">◷</div><p class="muted">Tap when you enter class. TuitionOS will time the session for you.</p><label class="field-label">What are you teaching?<select id="sessionType"><option value="regular">Regular class</option><option value="extra">Extra class</option></select></label><label class="field-label">Class note <span class="optional">optional</span><input id="sessionNote" maxlength="120" placeholder="e.g. Grade 9 Mathematics"></label><button id="startClass" class="primary full-width">I’m in class now <span>→</span></button><button id="forgotStart" class="text-button full-width" type="button">I forgot to start earlier</button>`}</section>
   <section class="panel today-panel"><div class="eyebrow">THIS MONTH</div><h2>Your hours at a glance</h2><div class="stats-row"><div><strong>${today.length}</strong><small>sessions today</small></div><div><strong>${state.sessions.filter(s=>s.status==='pending').length}</strong><small>waiting review</small></div><div><strong>${state.payroll.find(p=>p.status==='approved')?money(state.payroll.find(p=>p.status==='approved').netSalary):'—'}</strong><small>latest approved pay</small></div></div><div class="tip-box"><span>✦</span><p>Submitted sessions are locked. If something looks wrong, ask the admin to correct it.</p></div><div class="tip-box"><span>☎</span><p>Tip: add this page to your phone’s home screen (browser menu → Add to Home screen) so you can open it like an app.</p></div></section></div>
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">YOUR RECORD</div><h2>Recent class sessions</h2></div><span class="quiet">${state.sessions.length} total</span></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Time</th><th>Duration</th><th>Status</th><th></th></tr></thead><tbody>${historyRows||'<tr><td colspan="6" class="empty-row">Your submitted sessions will show here.</td></tr>'}</tbody></table></div></section>
   ${state.corrections.length?`<section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">FOLLOW-UP</div><h2>Correction requests</h2></div></div>${state.corrections.slice(0,5).map(c=>`<div class="list-row"><span>${esc(c.reason)}</span><span class="status ${esc(c.status||'pending')}">${statusLabel(c.status||'pending')}</span></div>`).join('')}</section>`:''}`;
   shell(content, 'My hours');
   if (state.live) {
-    $('#endClass').onclick = endClass;
+    $('#endClass').onclick = () => endClass();
+    $('#fixEnd').onclick = () => endClass(true);
     const timer = setInterval(() => { if (!$('#timerDisplay')) return clearInterval(timer); $('#timerDisplay').textContent = durationLabel(Math.floor((Date.now()-getTime(state.live.startedAt).getTime())/60000)); }, 15000);
-  } else $('#startClass').onclick = startClass;
+  } else { $('#startClass').onclick = startClass; $('#forgotStart').onclick = forgotStart; }
   $$('.request-correction').forEach(button => button.onclick = () => requestCorrection(button.dataset.id));
   if(state.preview)bindDemoTeacherControls();
 }
@@ -236,26 +237,70 @@ function greeting() { const h = Number(new Intl.DateTimeFormat('en-US',{timeZone
 function sessionMinutesSafe(session) { return Math.max(0, Math.round((getTime(session.endedAt) - getTime(session.startedAt)) / 60000)); }
 function statusLabel(status) { return ({pending:'Waiting review',approved:'Approved',rejected:'Needs correction',draft:'Draft',paid:'Paid',inactive:'Inactive'})[status] || status || 'Pending'; }
 
+const MAX_BACK_MS = 2 * 86400000; // teachers may correct up to 2 days back
+const nowGuess = () => istInputValue(new Date());
+const parseIst = v => new Date(v + ':00+05:30');
+
 async function startClass() {
   const type = $('#sessionType').value; const note = $('#sessionNote').value.trim();
   if (type === 'extra' && note.length < 3) { notice('Add a short note for the extra class first.', 'error'); $('#sessionNote').focus(); return; }
+  await startClassAt(type, note, null);
+}
+async function startClassAt(type, note, backdate) {
   const sessionRef = doc(collection(db, 'sessions'));
   try {
     await runTransaction(db, async tx => {
       const activeRef = doc(db, 'activeSessions', state.user.uid); const active = await tx.get(activeRef);
       if (active.exists()) throw new Error('You already have a class timer running. End it before starting another.');
-      tx.set(activeRef, { teacherId: state.user.uid, teacherName: state.profile.name, sessionId: sessionRef.id, sessionType: type, note, startedAt: serverTimestamp() });
+      const data = { teacherId: state.user.uid, teacherName: state.profile.name, sessionId: sessionRef.id, sessionType: type, note, startedAt: backdate ? Timestamp.fromDate(backdate) : serverTimestamp() };
+      if (backdate) data.backdated = true;
+      tx.set(activeRef, data);
     });
-    await loadWorkspace(); notice('Class timer started. Tap “I’ve left class” when you finish.', 'success');
-  } catch (error) { notice(friendlyError(error), 'error'); }
+    await loadWorkspace(); notice(backdate ? 'Timer started from the time you entered.' : 'Class timer started. Tap “I’ve left class” when you finish.', 'success');
+    return true;
+  } catch (error) { notice(friendlyError(error), 'error'); return false; }
 }
-async function endClass() {
+async function forgotStart() {
+  if (state.preview) { notice('This is available in the connected app.'); return; }
+  const dh = Number(state.profile.defaultHours || 3);
+  const v = await formDialog({ eyebrow:'FORGOT TO START', title:'Enter your class time', intro:'Enter when your class really began. If it has already finished, also enter when it ended. The admin will see that you entered the time and must approve it.', fields:[
+    { name:'type', label:'What did you teach?', type:'select', value:'regular', options:[['regular','Regular class'],['extra','Extra class']] },
+    { name:'note', label:'Class note (needed for extra class)', placeholder:'e.g. Grade 9 Mathematics' },
+    { name:'startedAt', label:'Class started at (India time)', type:'datetime-local', value:istInputValue(new Date(Date.now() - dh*3600000)), required:true },
+    { name:'endedAt', label:'Class ended at (leave empty if still in class)', type:'datetime-local', value:istInputValue(new Date()) } ], submit:'Save' });
+  if (!v) return;
+  if (v.type === 'extra' && v.note.length < 3) { notice('Add a short note for the extra class.', 'error'); return; }
+  const start = parseIst(v.startedAt); const now = Date.now();
+  if (!(start.getTime() <= now)) { notice('Start time cannot be in the future.', 'error'); return; }
+  if (now - start.getTime() > MAX_BACK_MS - 60000) { notice('You can enter a time up to 2 days back. Ask the admin for older days.', 'error'); return; }
+  const end = v.endedAt ? parseIst(v.endedAt) : null;
+  if (end && (!(end > start) || end.getTime() > now + 60000)) { notice('End time must be after the start and not in the future.', 'error'); return; }
+  const ok = await startClassAt(v.type, v.note, now - start.getTime() < 120000 ? null : start);
+  if (ok && end) await endClassAt(end.getTime() > now - 120000 ? null : end);
+}
+async function endClass(askTime) {
+  if (state.preview) { notice('This is available in the connected app.'); return; }
+  const start = getTime(state.live?.startedAt); const dh = Number(state.profile.defaultHours || 3);
+  const veryLong = start && (Date.now() - start.getTime()) > dh*3600000 + 2*3600000;
+  if (!askTime && !veryLong) return endClassAt(null);
+  const guess = veryLong ? new Date(Math.min(Date.now(), start.getTime() + dh*3600000)) : new Date();
+  const v = await formDialog({ eyebrow:'END TIME', title:'When did your class end?', intro: veryLong ? 'Your timer has been running a long time. Enter when you really left. The admin will review it.' : 'Enter the time you really left class. The admin will see that you entered it.', fields:[
+    { name:'endedAt', label:'Class ended at (India time)', type:'datetime-local', value:istInputValue(guess), required:true } ], submit:'Submit' });
+  if (!v) return;
+  const end = parseIst(v.endedAt); const now = Date.now();
+  if (!start || !(end > start) || end.getTime() > now + 60000) { notice('End time must be after the start and not in the future.', 'error'); return; }
+  if (now - end.getTime() > MAX_BACK_MS - 60000) { notice('You can enter a time up to 2 days back. Ask the admin for older days.', 'error'); return; }
+  return endClassAt(now - end.getTime() < 120000 ? null : end);
+}
+async function endClassAt(end) {
   const activeRef = doc(db, 'activeSessions', state.user.uid);
   try {
     await runTransaction(db, async tx => {
       const active = await tx.get(activeRef); if (!active.exists()) throw new Error('No active class timer was found.');
       const s = active.data(); const sessionRef = doc(db, 'sessions', s.sessionId);
-      tx.set(sessionRef, { id:s.sessionId, teacherId:state.user.uid, teacherName:state.profile.name, sessionType:s.sessionType, note:s.note||'', startedAt:s.startedAt, endedAt:serverTimestamp(), submittedAt:serverTimestamp(), status:'pending' });
+      const data = { id:s.sessionId, teacherId:state.user.uid, teacherName:state.profile.name, sessionType:s.sessionType, note:s.note||'', startedAt:s.startedAt, endedAt:end ? Timestamp.fromDate(end) : serverTimestamp(), submittedAt:serverTimestamp(), status:'pending' };
+      if (end || s.backdated) data.timeEdited = true;
+      tx.set(sessionRef, data);
       tx.delete(activeRef);
     });
     await loadWorkspace(); notice('Time submitted for admin review. Your history is now locked.', 'success');
@@ -282,9 +327,9 @@ function renderAdmin() {
     const activeTimers = state.live || [];
     content = `<div class="page-head"><div><div class="eyebrow">${esc(dateLabel(new Date(),{weekday:'long',month:'long',day:'numeric'}))} · ${esc(state.settings.centreName||'Your centre')}</div><h1>${isAdmin?'Your centre, at a glance':'Payroll workspace'}</h1><p class="muted">${isAdmin?'A calm overview of classes, approvals and the month ahead.':'Review records and prepare the monthly payroll draft.'}</p></div><button class="quiet-button" data-jumpto="Payroll">${esc(state.month)} payroll →</button></div>
     ${backupBannerHtml(isAdmin)}<div class="metric-grid"><section class="metric-card"><span class="metric-icon purple">◷</span><small>Needs your review</small><strong>${pendingSessions.length}</strong><span>${pendingProfiles.length} account requests</span></section><section class="metric-card"><span class="metric-icon blue">♙</span><small>Active teachers</small><strong>${teachers.filter(t=>t.active).length}</strong><span>${teachers.length} teacher accounts</span></section><section class="metric-card"><span class="metric-icon orange">◉</span><small>Live class timers</small><strong>${activeTimers.length}</strong><span>In progress right now</span></section><section class="metric-card"><span class="metric-icon green">₹</span><small>Approved hours this month</small><strong>${(approvedMonth.reduce((a,s)=>a+sessionMinutesSafe(s),0)/60).toFixed(2)}h</strong><span>Regular and extra classes</span></section></div>
-    ${liveHtml(isAdmin)}<div class="overview-grid"><section class="panel"><div class="panel-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2>What needs attention</h2></div><button class="table-action" data-jumpto="Approvals">See all →</button></div>${pendingSessions.slice(0,5).map(s=>`<div class="list-row"><span class="avatar tiny-avatar">${esc(initials(s.teacherName))}</span><span class="list-main"><b>${esc(s.teacherName)}</b><small>${s.sessionType==='extra'?'Extra class':'Regular class'} · ${dateLabel(s.startedAt)} · ${durationLabel(sessionMinutesSafe(s))}</small></span><button class="outline-button approve-session" data-id="${esc(s.id)}">Review</button></div>`).join('')||'<div class="empty-card">All caught up. No class sessions need review.</div>'}</section><section class="panel"><div class="panel-heading"><div><div class="eyebrow">MONTHLY PAYROLL</div><h2>${esc(state.month)}</h2></div><button class="table-action" data-jumpto="Payroll">Open →</button></div>${monthPreview.slice(0,5).map(x=>`<div class="payroll-mini"><span>${esc(x.teacher.name)}</span><b>${money(x.values.netSalary)}</b></div>`).join('')||'<div class="empty-card">Approve class hours to preview payroll.</div>'}<div class="quiet-total"><span>Estimated net payroll</span><strong>${money(monthPreview.reduce((sum,x)=>sum+x.values.netSalary,0))}</strong></div></section></div>`;
+    ${liveHtml(isAdmin)}<div class="overview-grid"><section class="panel"><div class="panel-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2>What needs attention</h2></div><button class="table-action" data-jumpto="Approvals">See all →</button></div>${pendingSessions.slice(0,5).map(s=>`<div class="list-row"><span class="avatar tiny-avatar">${esc(initials(s.teacherName))}</span><span class="list-main"><b>${esc(s.teacherName)}</b><small>${s.sessionType==='extra'?'Extra class':'Regular class'} · ${dateLabel(s.startedAt)} · ${durationLabel(sessionMinutesSafe(s))} (counts as ${durationLabel(paidMinutes(s))})</small></span><button class="outline-button approve-session" data-id="${esc(s.id)}">Review</button></div>`).join('')||'<div class="empty-card">All caught up. No class sessions need review.</div>'}</section><section class="panel"><div class="panel-heading"><div><div class="eyebrow">MONTHLY PAYROLL</div><h2>${esc(state.month)}</h2></div><button class="table-action" data-jumpto="Payroll">Open →</button></div>${monthPreview.slice(0,5).map(x=>`<div class="payroll-mini"><span>${esc(x.teacher.name)}</span><b>${money(x.values.netSalary)}</b></div>`).join('')||'<div class="empty-card">Approve class hours to preview payroll.</div>'}<div class="quiet-total"><span>Estimated net payroll</span><strong>${money(monthPreview.reduce((sum,x)=>sum+x.values.netSalary,0))}</strong></div></section></div>`;
   } else if (state.tab === 'Approvals') {
-    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
+    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">TEACHER FOLLOW-UPS</div><h2>Correction requests</h2></div></div>${state.corrections.filter(c=>c.status==='pending').map(c=>`<div class="list-row"><span class="list-main"><b>${esc(userById(c.teacherId)?.name||'Teacher')}</b><small>Session ${esc(c.sessionId)} · ${esc(c.reason)}</small></span><button class="outline-button resolve-request" data-id="${esc(c.id)}">Mark reviewed</button></div>`).join('')||'<div class="empty-card">No correction requests.</div>'}</section>`;
   } else if (state.tab === 'Team') {
     content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div>
@@ -403,6 +448,7 @@ function flagHtml(s, person, mins) {
   const usual = Number(person?.defaultHours || 3) * 60; const bits = [];
   if (s.sessionType === 'regular' && mins > usual + 15) bits.push(`<small class="table-alert">${durationLabel(mins - usual)} over usual</small>`);
   if (s.sessionType === 'extra') bits.push('<small class="table-sub">Extra hours: check the note</small>');
+  if (s.timeEdited) bits.push('<small class="table-alert">Time entered by teacher</small>');
   if (s.closedByAdmin) bits.push(`<small class="table-alert">Closed by admin${s.adminNote?': '+esc(s.adminNote):''}</small>`);
   return bits.join('');
 }
@@ -456,7 +502,16 @@ async function reviewSession(id, status) {
   const s=state.sessions.find(x=>x.id===id); if(!s)return;
   const reason=status==='rejected'?prompt('Why does this entry need correcting?'):'';
   if(status==='rejected'&&!reason?.trim())return;
-  try { await updateDoc(doc(db,'sessions',id),{status,reviewedAt:serverTimestamp(),reviewedBy:state.user.uid,reviewNote:reason?.trim()||''}); await loadWorkspace(); notice(status==='approved'?'Session approved.':'Session sent back for correction.','success'); }
+  const extra={};
+  if(status==='approved'){
+    const actual=sessionMinutesSafe(s), suggested=paidMinutes(s)/60;
+    const ans=prompt(`Actual time: ${Math.floor(actual/60)}h ${actual%60}m.\nHours to pay for this session (e.g. 3 or 2.5):`, String(suggested));
+    if(ans===null)return;
+    const h=Number(String(ans).replace(',','.'));
+    if(!Number.isFinite(h)||h<0||h>24){notice('Enter hours between 0 and 24, like 3 or 2.5.','error');return;}
+    extra.paidMinutes=Math.round(h*60);
+  }
+  try { await updateDoc(doc(db,'sessions',id),{status,reviewedAt:serverTimestamp(),reviewedBy:state.user.uid,reviewNote:reason?.trim()||'',...extra}); await loadWorkspace(); notice(status==='approved'?'Session approved.':'Session sent back for correction.','success'); }
   catch(e){notice(friendlyError(e),'error')}
 }
 async function saveSettings(event) {

@@ -23,13 +23,16 @@ service cloud.firestore {
     match /activeSessions/{uid} {
       allow read: if isAdmin() || isAccountant() || (isTeacher() && request.auth.uid == uid);
       allow create: if isTeacher() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','note','startedAt'])
+        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','note','startedAt','backdated'])
         && request.resource.data.teacherId == uid
         && request.resource.data.sessionId is string
         && request.resource.data.sessionType in ['regular','extra']
         && request.resource.data.note is string
         && (request.resource.data.sessionType != 'extra' || request.resource.data.note.size() >= 3)
-        && request.resource.data.startedAt == request.time;
+        && request.resource.data.startedAt is timestamp
+        && request.resource.data.startedAt <= request.time
+        && request.resource.data.startedAt >= request.time - duration.value(2, 'd')
+        && (request.resource.data.startedAt == request.time || request.resource.data.backdated == true);
       allow update: if false;
       // The admin can close a timer that a teacher forgot to stop.
       allow delete: if isAdmin();
@@ -51,12 +54,16 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId))
         && !existsAfter(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId));
       allow create: if isTeacher()
-        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','note','startedAt','endedAt','status','submittedAt'])
+        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','note','startedAt','endedAt','status','submittedAt','timeEdited'])
         && request.resource.data.id == sessionId
         && request.resource.data.teacherId == request.auth.uid
         && request.resource.data.status == 'pending'
         && request.resource.data.teacherName == get(profilePath(request.auth.uid)).data.name
-        && request.resource.data.endedAt == request.time
+        && request.resource.data.endedAt is timestamp
+        && request.resource.data.endedAt <= request.time
+        && request.resource.data.endedAt >= request.time - duration.value(2, 'd')
+        && (request.resource.data.endedAt == request.time || request.resource.data.timeEdited == true)
+        && request.resource.data.endedAt > request.resource.data.startedAt
         && request.resource.data.submittedAt == request.time
         && exists(/databases/$(database)/documents/activeSessions/$(request.auth.uid))
         && get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.sessionId == sessionId

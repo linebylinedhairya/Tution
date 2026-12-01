@@ -25,12 +25,20 @@ export function sessionMinutes(session) {
   return Math.round((end - start) / 60000);
 }
 
+// Pay is NOT by exact minutes. Unless the admin typed the paid hours when approving
+// (session.paidMinutes), actual time is rounded to the nearest 30 minutes.
+export function paidMinutes(session) {
+  const set = Number(session.paidMinutes);
+  if (session.paidMinutes != null && Number.isFinite(set) && set >= 0) return Math.round(set);
+  return Math.round(sessionMinutes(session) / 30) * 30;
+}
+
 export function calculatePayroll({ sessions = [], rate = 150, incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
   const approved = sessions.filter(s => s.status === 'approved' && istMonth(s.startedAt) === month);
   const regular = approved.filter(s => s.sessionType === 'regular');
   const extra = approved.filter(s => s.sessionType === 'extra');
-  const regularMinutes = regular.reduce((sum, s) => sum + sessionMinutes(s), 0);
-  const extraMinutes = extra.reduce((sum, s) => sum + sessionMinutes(s), 0);
+  const regularMinutes = regular.reduce((sum, s) => sum + paidMinutes(s), 0);
+  const extraMinutes = extra.reduce((sum, s) => sum + paidMinutes(s), 0);
   const roundedRate = Math.max(0, Math.round(Number(rate) || 0));
   const regularHours = Math.round(regularMinutes / 60 * 100) / 100;
   const extraHours = Math.round(extraMinutes / 60 * 100) / 100;
