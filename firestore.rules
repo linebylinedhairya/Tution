@@ -22,17 +22,24 @@ service cloud.firestore {
         || (activeUser() && request.auth.uid == uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
             && request.resource.data.photo is string
-            && request.resource.data.photo.size() < 80000);
+            && request.resource.data.photo.size() < 80000)
+        || (activeUser() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['termsVersion','termsAcceptedAt'])
+            && request.resource.data.termsVersion == '2026-12-recordkeeping-v1'
+            && request.resource.data.termsAcceptedAt == request.time);
       allow delete: if isAdmin() && uid != request.auth.uid;
     }
 
     match /activeSessions/{uid} {
       allow read: if isAdmin() || isAccountant() || (isTeacher() && request.auth.uid == uid);
       allow create: if isTeacher() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','note','startedAt','backdated'])
+        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','classLevel','note','startedAt','backdated'])
         && request.resource.data.teacherId == uid
         && request.resource.data.sessionId is string
         && request.resource.data.sessionType in ['regular','extra']
+        && request.resource.data.classLevel is string
+        && (request.resource.data.sessionType != 'regular' || request.resource.data.classLevel.size() > 0)
+        && request.resource.data.classLevel.size() <= 40
         && request.resource.data.note is string
         && (request.resource.data.sessionType != 'extra' || request.resource.data.note.size() >= 3)
         && request.resource.data.startedAt is timestamp
@@ -61,7 +68,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId))
         && !existsAfter(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId));
       allow create: if isTeacher()
-        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','note','startedAt','endedAt','status','submittedAt','timeEdited'])
+        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','classLevel','note','startedAt','endedAt','status','submittedAt','timeEdited'])
         && request.resource.data.id == sessionId
         && request.resource.data.teacherId == request.auth.uid
         && request.resource.data.status == 'pending'
@@ -76,6 +83,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.sessionId == sessionId
         && request.resource.data.startedAt == get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.startedAt
         && request.resource.data.sessionType == get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.sessionType
+        && request.resource.data.classLevel == get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.get('classLevel','')
         && request.resource.data.note == get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.note
         && request.time > request.resource.data.startedAt
         && !existsAfter(/databases/$(database)/documents/activeSessions/$(request.auth.uid));
@@ -109,6 +117,29 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow read: if activeUser();
       allow write: if isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin() || isAccountant()
+        || (isTeacher() && (resource.data.actorUid == request.auth.uid || resource.data.subjectUid == request.auth.uid));
+      allow create: if activeUser()
+        && request.resource.data.keys().hasOnly(['action','entityType','entityId','actorUid','actorName','actorRole','subjectUid','subjectName','summary','details','createdAt'])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorName == get(profilePath(request.auth.uid)).data.name
+        && request.resource.data.actorRole == get(profilePath(request.auth.uid)).data.role
+        && request.resource.data.subjectUid is string
+        && request.resource.data.action is string
+        && request.resource.data.entityType is string
+        && request.resource.data.entityId is string
+        && request.resource.data.summary is string
+        && request.resource.data.summary.size() <= 240
+        && request.resource.data.details is map
+        && request.resource.data.createdAt == request.time
+        && (isAdmin()
+          || (isAccountant() && request.resource.data.action in ['payroll.draft_saved','payroll.exported','backup.downloaded'])
+          || (isTeacher() && request.resource.data.subjectUid == request.auth.uid
+            && request.resource.data.action in ['auth.sign_in','auth.sign_out','security.password_reset_requested','terms.acknowledged','session.started','session.submitted','correction.requested','payslip.viewed']));
+      allow update, delete: if false;
     }
   }
 }

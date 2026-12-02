@@ -1,5 +1,5 @@
 import { app, auth, db, isFirebaseConfigured, authApi, storeApi } from './firebase-client.js';
-const { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } = authApi;
+const { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } = authApi;
 const firebaseAppApi = isFirebaseConfigured
   ? await import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js')
   : null;
@@ -15,7 +15,7 @@ function setBusy(delta) {
 }
 const track = fn => fn ? async (...args) => { setBusy(1); try { return await fn(...args); } finally { setBusy(-1); } } : fn;
 const S = storeApi;
-const { collection, doc, query, where, orderBy, serverTimestamp, Timestamp } = S;
+const { collection, doc, query, where, orderBy, limit, serverTimestamp, Timestamp } = S;
 const getDoc = track(S.getDoc), getDocs = track(S.getDocs), setDoc = track(S.setDoc), updateDoc = track(S.updateDoc), deleteDoc = track(S.deleteDoc), runTransaction = track(S.runTransaction);
 const commitBatch = async ops => { const b = S.writeBatch(db); ops(b); setBusy(1); try { await b.commit(); } finally { setBusy(-1); } };
 document.addEventListener('click', e => {
@@ -37,13 +37,30 @@ import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money,
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const state = { user: null, profile: null, users: [], privateTeachers: [], sessions: [], live: null, corrections: [], payroll: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
+const state = { user: null, profile: null, users: [], privateTeachers: [], sessions: [], live: null, corrections: [], payroll: [], auditLogs: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
+const TERMS_VERSION = '2026-12-recordkeeping-v1';
 
 function notice(message, type = 'info') {
   let host = $('#toastHost');
   if (!host) { host = document.createElement('div'); host.id = 'toastHost'; document.body.append(host); }
   const item = document.createElement('div'); item.className = `toast ${type}`; item.textContent = message; host.append(item);
   setTimeout(() => item.remove(), 4200);
+}
+function auditPayload(event) {
+  const subjectUid=event.subjectUid||state.user?.uid||'';
+  const subject=event.subjectName||state.users?.find(u=>u.uid===subjectUid)?.name||(subjectUid===state.user?.uid?state.profile?.name:'');
+  return {action:String(event.action||'record.updated'),entityType:String(event.entityType||'record'),entityId:String(event.entityId||'').slice(0,160),actorUid:state.user?.uid||'',actorName:String(state.profile?.name||'').slice(0,100),actorRole:String(state.profile?.role||''),subjectUid,subjectName:String(subject||'').slice(0,100),summary:String(event.summary||'').slice(0,240),details:event.details&&typeof event.details==='object'?event.details:{},createdAt:serverTimestamp()};
+}
+function addAuditToBatch(batch,event) { batch.set(doc(collection(db,'auditLogs')),auditPayload(event)); }
+async function recordAudit(event) {
+  if(state.preview){state.auditLogs.unshift({id:`demo-audit-${Date.now()}-${Math.random()}`,...event,actorUid:state.user?.uid,actorName:state.profile?.name,actorRole:state.profile?.role,subjectUid:event.subjectUid||state.user?.uid,subjectName:event.subjectName||state.profile?.name,createdAt:new Date()});return;}
+  await setDoc(doc(collection(db,'auditLogs')),auditPayload(event));
+}
+async function auditedUpdate(collectionName,id,changes,event) {
+  await commitBatch(batch=>{batch.update(doc(db,collectionName,id),changes);addAuditToBatch(batch,event);});
+}
+async function auditedSet(collectionName,id,data,event,merge=true) {
+  await commitBatch(batch=>{batch.set(doc(db,collectionName,id),data,{merge});addAuditToBatch(batch,event);});
 }
 const safePhoto = u => { const p = u?.photo; return typeof p === 'string' && p.startsWith('data:image/') ? p : ''; };
 function avatarHtml(user, cls = '') {
@@ -65,17 +82,20 @@ function todaySessions() { const day = istDay(new Date()); return state.sessions
 
 const istInputValue = date => new Date(date.getTime() + 330*60000).toISOString().slice(0,16);
 const DAY_NAMES = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-function formDialog({ eyebrow = '', title, intro = '', fields, submit = 'Save' }) {
+const DEFAULT_CLASS_LEVELS = Array.from({length:12},(_,i)=>`${i+1}${i===0?'st':i===1?'nd':i===2?'rd':'th'} class`);
+const classLevels = () => Array.isArray(state.settings.classLevels) && state.settings.classLevels.length ? state.settings.classLevels : DEFAULT_CLASS_LEVELS;
+function formDialog({ eyebrow = '', title, intro = '', content = '', fields, submit = 'Save' }) {
   return new Promise(resolve => {
     const dlg = document.createElement('dialog'); dlg.className = 'upi-dialog form-dialog';
     const field = f => {
       const v = f.value ?? '';
       if (f.type === 'days') return `<fieldset class="day-picks"><legend>${esc(f.label)}</legend>${DAY_NAMES.map((d,i)=>`<label class="day-pick"><input type="checkbox" name="${esc(f.name)}" value="${i+1}" ${(f.value||[]).includes(i+1)?'checked':''}><span>${d}</span></label>`).join('')}</fieldset>`;
-      if (f.type === 'checkbox') return `<label class="check-line"><input type="checkbox" name="${esc(f.name)}" ${f.value?'checked':''}><span>${esc(f.label)}</span></label>`;
+      if (f.type === 'checkbox') return `<label class="check-line"><input type="checkbox" name="${esc(f.name)}" ${f.value?'checked':''} ${f.required?'required':''}><span>${esc(f.label)}</span></label>`;
       if (f.type === 'select') return `<label>${esc(f.label)}<select name="${esc(f.name)}">${f.options.map(o=>`<option value="${esc(o[0])}" ${o[0]===f.value?'selected':''}>${esc(o[1])}</option>`).join('')}</select></label>`;
-      return `<label>${esc(f.label)}<input name="${esc(f.name)}" type="${f.type||'text'}" value="${esc(v)}" ${f.required?'required':''} ${f.min!=null?`min="${f.min}"`:''} ${f.step?`step="${f.step}"`:''} ${f.placeholder?`placeholder="${esc(f.placeholder)}"`:''}>${f.hint?`<small class="field-hint">${esc(f.hint)}</small>`:''}</label>`;
+      if (f.type === 'textarea') return `<label>${esc(f.label)}<textarea name="${esc(f.name)}" rows="${Number(f.rows)||3}" ${f.required?'required':''} maxlength="${Number(f.maxlength)||500}" placeholder="${esc(f.placeholder||'')}">${esc(v)}</textarea>${f.hint?`<small class="field-hint">${esc(f.hint)}</small>`:''}</label>`;
+      return `<label>${esc(f.label)}<input name="${esc(f.name)}" type="${f.type||'text'}" value="${esc(v)}" ${f.required?'required':''} ${f.min!=null?`min="${f.min}"`:''} ${f.max!=null?`max="${f.max}"`:''} ${f.step?`step="${f.step}"`:''} ${f.placeholder?`placeholder="${esc(f.placeholder)}"`:''}>${f.hint?`<small class="field-hint">${esc(f.hint)}</small>`:''}</label>`;
     };
-    dlg.innerHTML = `<div class="dialog-close"><button type="button" aria-label="Close">×</button></div><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2>${intro?`<p class="muted">${esc(intro)}</p>`:''}<form class="form-stack">${fields.map(field).join('')}<button class="primary full-width" type="submit">${esc(submit)}</button></form>`;
+    dlg.innerHTML = `<div class="dialog-close"><button type="button" aria-label="Close">×</button></div><div class="eyebrow">${esc(eyebrow)}</div><h2>${esc(title)}</h2>${intro?`<p class="muted">${esc(intro)}</p>`:''}${content}<form class="form-stack">${fields.map(field).join('')}<button class="primary full-width" type="submit">${esc(submit)}</button></form>`;
     document.body.append(dlg); dlg.showModal();
     let result = null;
     $('.dialog-close button', dlg).onclick = () => dlg.close();
@@ -105,13 +125,43 @@ const teacherFields = (t = {}, privateRow = {}, includeActive = false) => [
   { name:'upiId', label:'UPI ID (only the admin can see this)', value:privateRow.upiId || '', placeholder:'name@upi' },
   ...(includeActive ? [{ name:'active', label:'Teacher can sign in (untick to disable access)', type:'checkbox', value:t.active !== false }] : [])
 ];
+const termsClauses = [
+  ['Class records and pay','Log only classes you actually taught. Record the correct class and times. Payroll uses hours recorded and verified by the centre, under your individual pay terms.'],
+  ['Extra work','Obtain management approval in advance for additional classes, duties, or hours. Extra work is paid only when separately approved and recorded.'],
+  ['Attendance and changes','Attend the assigned timetable, report delays or absences promptly, and do not cancel or arrange a substitute without prior approval. Raise mistakes through the correction request so changes remain traceable.'],
+  ['Review history','The app records who submitted or changed a class, approval, rate, payroll, or payment status, and when. Teachers can see their own activity and actions affecting their records; admins can see centre activity.'],
+  ['Privacy and safeguarding','Use staff and student information only for authorised centre work. Keep student and parent records confidential and follow the centre’s student-safety requirements.'],
+  ['Existing appointment terms','This app acknowledgment explains digital recordkeeping. It does not replace or amend an individual signed appointment letter, applicable law, or other written agreement. It is not a release of legal rights or a promise that disputes cannot arise.']
+];
+const termsClausesHtml = () => `<ol class="terms-list">${termsClauses.map(([title,body])=>`<li><b>${esc(title)}</b><p>${esc(body)}</p></li>`).join('')}</ol>`;
+async function acknowledgeTerms(mandatory = true) {
+  const v=await formDialog({eyebrow:'RECORDKEEPING ACKNOWLEDGMENT',title:'Please read before continuing',intro:'Integrity Centre of Learning for Teachers uses this app to record assigned classes, review, and payroll actions. This acknowledgment is required to use the app.',content:termsClausesHtml(),fields:[{name:'acknowledged',label:'I have read and understand this app recordkeeping acknowledgment.',type:'checkbox',required:true}],submit:'Acknowledge and continue'});
+  if(!v?.acknowledged){if(mandatory){if(auth?.currentUser)await signOut(auth);state.user=null;state.profile=null;loginScreen('teacher');notice('Sign in and acknowledge the recordkeeping terms to continue.');}return false;}
+  if(state.preview){state.profile.termsVersion=TERMS_VERSION;state.profile.termsAcceptedAt=new Date();await recordAudit({action:'terms.acknowledged',entityType:'terms',entityId:TERMS_VERSION,summary:'Acknowledged the app recordkeeping terms.'});return true;}
+  try{
+    await commitBatch(batch=>{batch.update(doc(db,'users',state.user.uid),{termsVersion:TERMS_VERSION,termsAcceptedAt:serverTimestamp()});addAuditToBatch(batch,{action:'terms.acknowledged',entityType:'terms',entityId:TERMS_VERSION,summary:'Acknowledged the app recordkeeping terms.'});});
+    state.profile.termsVersion=TERMS_VERSION;state.profile.termsAcceptedAt=new Date();return true;
+  }catch(error){notice(`Could not save the acknowledgment. ${friendlyError(error)}`,'error');await signOut(auth);state.user=null;state.profile=null;loginScreen('teacher');return false;}
+}
+function renderAboutTerms() {
+  const accepted=state.profile.termsVersion===TERMS_VERSION;
+  return `<div class="page-head"><div><div class="eyebrow">CENTRE INFORMATION</div><h1>About &amp; Terms</h1><p class="muted">How Integrity Centre of Learning for Teachers records class time and pay actions.</p></div></div><section class="panel terms-panel"><div class="eyebrow">RECORDKEEPING ACKNOWLEDGMENT</div><h2>Class time, approvals and payroll</h2><p class="muted">These app rules reflect the appointment-letter requirements for attendance, approved extra work, recorded or verified teaching hours, confidentiality and student safety.</p>${termsClausesHtml()}<div class="terms-status"><span class="status ${accepted?'approved':'pending'}">${accepted?'Acknowledged':'Acknowledgment required'}</span>${accepted&&state.profile.termsAcceptedAt?`<small>Version ${esc(TERMS_VERSION)} · ${dateLabel(state.profile.termsAcceptedAt,{year:'numeric'})}</small>`:''}</div><button id="reviewTerms" class="secondary">Review and acknowledge</button></section><section class="panel"><div class="eyebrow">ABOUT THE ACTIVITY HISTORY</div><h2>Traceable record of changes</h2><p>History entries show the actor, action, related teacher or record, and time. The app does not provide buttons to edit or delete history entries. Teachers can view their activity and changes that affect their records; admins can review the centre history.</p><p class="small">Keep signed appointment letters and exported monthly records with your centre files. The activity history supports traceability; it is not a guarantee against disputes and does not replace applicable recordkeeping requirements.</p></section>`;
+}
+function auditActionLabel(action) {
+  return ({'auth.sign_in':'Signed in','auth.sign_out':'Signed out','security.password_reset_requested':'Requested a password reset','terms.acknowledged':'Acknowledged app terms','session.started':'Started a class timer','session.submitted':'Submitted class time','session.approved':'Approved a class session','session.rejected':'Returned a class session for correction','correction.requested':'Requested a record correction','correction.reviewed':'Reviewed a correction request','teacher.access_approved':'Approved teacher access','teacher.access_rejected':'Declined teacher access','teacher.access_reopened':'Reopened teacher access request','teacher.access_removed':'Removed teacher profile','teacher.profile_updated':'Updated teacher settings','teacher.access_disabled':'Disabled teacher access','payroll.draft_saved':'Saved a payroll draft','payroll.approved':'Approved monthly payroll','payroll.marked_paid':'Marked a payment paid','centre.settings_updated':'Updated centre settings','payroll.exported':'Downloaded a monthly payroll record','backup.downloaded':'Downloaded monthly backup','timer.closed_by_admin':'Closed a teacher class timer'})[action]||String(action||'Activity').replace(/[._]/g,' ');
+}
+function renderHistory() {
+  const items=state.auditLogs||[];
+  const rows=items.map(event=>`<article class="audit-row"><span class="audit-mark ${event.actorRole==='admin'?'admin-mark':event.actorRole==='teacher'?'teacher-mark':'neutral-mark'}" aria-hidden="true">${event.actorRole==='admin'?'A':event.actorRole==='teacher'?'T':'•'}</span><div class="audit-main"><div class="audit-top"><b>${esc(auditActionLabel(event.action))}</b><time>${dateLabel(event.createdAt,{year:'numeric'})} · ${timeLabel(event.createdAt)}</time></div><p>${esc(event.summary||'Record activity saved.')}</p><small>${esc(event.actorName||'Centre user')} · ${esc(event.actorRole||'user')}${event.subjectUid&&event.subjectUid!==event.actorUid&&event.subjectName?` · Affects ${esc(event.subjectName)}`:''}${event.entityType?` · ${esc(event.entityType)}`:''}</small></div></article>`).join('');
+  return `<div class="page-head"><div><div class="eyebrow">APPEND-ONLY RECORD</div><h1>Activity history</h1><p class="muted">${state.profile.role==='admin'?'Review recent staff, class, payroll and payment actions for the centre.':'Review your class and pay activity, including admin actions that affect your records.'}</p></div><span class="pill soft">${items.length} recent entries</span></div><section class="panel audit-panel"><div class="panel-heading"><div><div class="eyebrow">WHO DID WHAT</div><h2>Recent activity</h2><p class="muted">Entries show the person, action, affected staff member, and recorded time.</p></div></div><div class="audit-list">${rows||'<div class="empty-card">No activity has been recorded yet.</div>'}</div><p class="table-note">App users cannot edit or delete activity history. Keep monthly exports and signed appointment records with your centre files.</p></section>`;
+}
 function renderConnect() {
-  $('#app').innerHTML = `<main class="connect"><section class="connect-card"><img class="brand-logo" src="icon-192.png" alt=""><div class="eyebrow">Your centre workspace</div><h1>Integrity Center <span>For Teachers</span></h1><p class="muted">Hours, approvals and salary slips, together.</p><div class="setup-note"><strong>One-time Firebase connection needed</strong><p>This project is ready for Firebase Hosting and Firestore. Add the web app settings in <code>firebase-config.js</code>, then publish it. The quick-start guide shows the exact clicks.</p><a class="button-link secondary" href="README.md" target="_blank">Open setup guide</a></div><p class="small">The demo opens with sample data stored only in this browser.</p><button id="demoButton" class="primary">Preview the app</button></section></main>`;
+  $('#app').innerHTML = `<main class="connect"><section class="connect-card"><img class="brand-logo" src="icon-192.png" alt=""><div class="eyebrow">Your centre workspace</div><h1>Integrity Centre of Learning <span>for Teachers</span></h1><p class="muted">Hours, approvals and salary slips, together.</p><div class="setup-note"><strong>One-time Firebase connection needed</strong><p>This project is ready for Firebase Hosting and Firestore. Add the web app settings in <code>firebase-config.js</code>, then publish it. The quick-start guide shows the exact clicks.</p><a class="button-link secondary" href="README.md" target="_blank">Open setup guide</a></div><p class="small">The demo opens with sample data stored only in this browser.</p><button id="demoButton" class="primary">Preview the app</button></section></main>`;
   $('#demoButton').onclick = () => { state.preview = true; renderDemoLogin(); };
 }
 function loginScreen(kind = 'teacher') {
   const admin = kind === 'admin';
-  $('#app').innerHTML = `<main class="login-shell"><aside class="login-art"><div class="brand"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></div><div class="art-copy"><span class="eyebrow">INTEGRITY · LEARNING · GROWTH</span><h1>Good work,<br>beautifully organised.</h1><p>Teaching hours and monthly payroll, without the spreadsheet scramble.</p></div><div class="art-foot">Made for small learning centres · ₹ INR</div></aside><section class="login-main"><div class="login-top"><a href="./" class="brand compact"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></a><button id="demoSwitch" class="text-button">${state.preview ? 'Demo mode' : ''}</button></div><div class="auth-card"><div class="eyebrow">SECURE WORKSPACE</div><h2>${admin ? 'Admin sign in' : 'Teacher sign in'}</h2><p class="muted">${admin ? 'Manage your centre and review the month.' : 'Submit your class hours and check your history.'}</p><div class="role-switch"><button class="${!admin?'selected':''}" data-role="teacher">Teacher</button><button class="${admin?'selected':''}" data-role="admin">Admin</button></div><form id="loginForm" class="form-stack"><label>Email<input name="email" type="email" autocomplete="username" required placeholder="you@example.com"></label><label>Password<input name="password" type="password" autocomplete="current-password" required minlength="8" placeholder="Your password"></label><button class="primary" type="submit">Sign in <span>→</span></button><p id="authError" class="error-text" aria-live="polite"></p></form>${!admin ? `<div class="signup-separator"><span>First time here?</span></div><button id="requestAccess" class="secondary full-width">Request teacher access</button><p class="tiny muted center">Your account stays pending until the admin approves it.</p>` : `<p class="tiny muted center">Admin accounts are created during setup. No public admin sign-up.</p>`}</div><div class="login-legal">Your records are private to your centre.</div></section></main>`;
+  $('#app').innerHTML = `<main class="login-shell"><aside class="login-art"><div class="brand"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></div><div class="art-copy"><span class="eyebrow">INTEGRITY · LEARNING · GROWTH</span><h1>Good work,<br>beautifully organised.</h1><p>Teaching hours and monthly payroll, without the spreadsheet scramble.</p></div><div class="art-foot">Made for small learning centres · ₹ INR</div></aside><section class="login-main"><div class="login-top"><a href="./" class="brand compact"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></a><button id="demoSwitch" class="text-button">${state.preview ? 'Demo mode' : ''}</button></div><div class="auth-card"><div class="eyebrow">SECURE WORKSPACE</div><h2>${admin ? 'Admin sign in' : 'Teacher sign in'}</h2><p class="muted">${admin ? 'Manage your centre and review the month.' : 'Submit your class hours and check your history.'}</p><div class="role-switch"><button class="${!admin?'selected':''}" data-role="teacher">Teacher</button><button class="${admin?'selected':''}" data-role="admin">Admin</button></div><form id="loginForm" class="form-stack"><label>Email<input name="email" type="email" autocomplete="username" required placeholder="you@example.com"></label><label>Password<input name="password" type="password" autocomplete="current-password" required minlength="8" placeholder="Your password"></label><button id="forgotPassword" type="button" class="text-button">Forgot password?</button><button class="primary" type="submit">Sign in <span>→</span></button><p id="authError" class="error-text" aria-live="polite"></p></form>${!admin ? `<div class="signup-separator"><span>First time here?</span></div><button id="requestAccess" class="secondary full-width">Request teacher access</button><p class="tiny muted center">Your account stays pending until the admin approves it.</p>` : `<p class="tiny muted center">Admin accounts are created during setup. No public admin sign-up.</p>`}</div><div class="login-legal">Your records are private to your centre.</div></section></main>`;
   $$('.role-switch button').forEach(b => b.onclick = () => loginScreen(b.dataset.role));
   $('#loginForm').onsubmit = async event => {
     event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -124,8 +174,16 @@ function loginScreen(kind = 'teacher') {
       if ((admin && profile.role !== 'admin') || (!admin && profile.role === 'admin')) {
         await signOut(auth); throw new Error(admin ? 'This account is not an admin account.' : 'Please use the Admin sign-in screen for this account.');
       }
-      state.user = credential.user; state.profile = profile; await loadWorkspace();
+      state.user = credential.user; state.profile = profile;
+      await recordAudit({action:'auth.sign_in',entityType:'account',entityId:credential.user.uid,subjectUid:credential.user.uid,summary:'Signed in to the centre app.'});
+      await loadWorkspace();
     } catch (error) { $('#authError').textContent = friendlyError(error); }
+  };
+  $('#forgotPassword').onclick = async () => {
+    const email = $('input[name="email"]', $('#loginForm')).value.trim().toLowerCase();
+    if (!email) { $('#authError').textContent = 'Enter your email above first.'; $('input[name="email"]', $('#loginForm')).focus(); return; }
+    try { await sendPasswordResetEmail(auth, email); if(state.user)await recordAudit({action:'security.password_reset_requested',entityType:'account',entityId:state.user.uid,subjectUid:state.user.uid,summary:'Requested an account password reset.'}); notice('If an account exists for that email, a password reset link has been sent.', 'success'); }
+    catch (error) { $('#authError').textContent = friendlyError(error); }
   };
   if ($('#requestAccess')) $('#requestAccess').onclick = registerTeacher;
   if ($('#demoSwitch')) $('#demoSwitch').onclick = () => { if (state.preview) renderDemoLogin(); };
@@ -158,31 +216,47 @@ async function registerTeacher() {
   finally { state.suppressAuth = false; }
 }
 
+let workspaceLoading = null;
 async function loadWorkspace() {
+  if(workspaceLoading)return workspaceLoading;
+  workspaceLoading=loadWorkspaceOnce();
+  try{return await workspaceLoading;}finally{workspaceLoading=null;}
+}
+async function loadWorkspaceOnce() {
   const profileSnap = await getDoc(doc(db, 'users', state.user.uid));
   if (!profileSnap.exists()) { await signOut(auth); loginScreen('teacher'); return; }
   state.profile = profileSnap.data();
   if (!state.profile.active || state.profile.role === 'pending') { renderPending(); return; }
+  if(state.profile.termsVersion!==TERMS_VERSION && !(await acknowledgeTerms(true)))return;
   if (state.profile.role === 'teacher') {
-    state.settings = { centreName:CENTRE_DEFAULT.name, defaultRate:150 };
-    const active = await getDoc(doc(db, 'activeSessions', state.user.uid)); state.live = active.exists() ? { id: active.data().sessionId, ...active.data() } : null;
-    const sessions = await getDocs(query(collection(db, 'sessions'), where('teacherId', '==', state.user.uid)));
+    const [active,sessions,pays,reqs,config,actorLogs,subjectLogs] = await Promise.all([
+      getDoc(doc(db,'activeSessions',state.user.uid)),
+      getDocs(query(collection(db,'sessions'),where('teacherId','==',state.user.uid))),
+      getDocs(query(collection(db,'payroll'),where('teacherId','==',state.user.uid))),
+      getDocs(query(collection(db,'correctionRequests'),where('teacherId','==',state.user.uid))),
+      getDoc(doc(db,'settings','centre')),
+      getDocs(query(collection(db,'auditLogs'),where('actorUid','==',state.user.uid),limit(250))),
+      getDocs(query(collection(db,'auditLogs'),where('subjectUid','==',state.user.uid),limit(250)))
+    ]);
+    state.live = active.exists() ? { id: active.data().sessionId, ...active.data() } : null;
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.startedAt)-getTime(a.startedAt));
-    const pays = await getDocs(query(collection(db, 'payroll'), where('teacherId', '==', state.user.uid)));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>String(b.month).localeCompare(a.month));
-    const reqs = await getDocs(query(collection(db, 'correctionRequests'), where('teacherId', '==', state.user.uid)));
     state.corrections = reqs.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.createdAt)-getTime(a.createdAt));
+    state.settings=config.exists()?config.data():{centreName:CENTRE_DEFAULT.name,defaultRate:150};
+    state.auditLogs=[...new Map([...actorLogs.docs,...subjectLogs.docs].map(d=>[d.id,{id:d.id,...d.data()}])).values()].sort((a,b)=>getTime(b.createdAt)-getTime(a.createdAt));
   } else {
-    const [users, sessions, live, corrections, pays, config] = await Promise.all([
+    const [users, sessions, live, corrections, pays, config, audit] = await Promise.all([
       getDocs(collection(db, 'users')), getDocs(query(collection(db, 'sessions'), orderBy('startedAt', 'desc'))),
       getDocs(collection(db, 'activeSessions')), getDocs(query(collection(db, 'correctionRequests'), orderBy('createdAt', 'desc'))),
-      getDocs(query(collection(db, 'payroll'), orderBy('month', 'desc'))), getDoc(doc(db, 'settings', 'centre'))
+      getDocs(query(collection(db, 'payroll'), orderBy('month', 'desc'))), getDoc(doc(db, 'settings', 'centre')),
+      getDocs(query(collection(db,'auditLogs'),orderBy('createdAt','desc'),limit(400)))
     ]);
     state.users = users.docs.map(d => ({ uid: d.id, ...d.data() }));
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() }));
     state.live = live.docs.map(d => ({ id: d.id, ...d.data() }));
     state.corrections = corrections.docs.map(d => ({ id: d.id, ...d.data() }));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.auditLogs = audit.docs.map(d=>({id:d.id,...d.data()}));
     state.settings = config.exists() ? config.data() : { centreName: CENTRE_DEFAULT.name, defaultRate: 150 };
     if (state.profile.role === 'admin') {
       const privateRows = await getDocs(collection(db, 'teacherPrivate'));
@@ -199,13 +273,20 @@ function renderPending() {
 function renderWorkspace() { state.profile.role === 'teacher' ? renderTeacher() : renderAdmin(); }
 function shell(content, title = 'Overview') {
   const admin = state.profile.role === 'admin';
-  const tabs = admin ? ['Overview','Approvals','Team','Payroll','Settings'] : state.profile.role === 'accountant' ? ['Overview','Payroll'] : ['My hours','My payslips'];
-  const navItems=tabs.map((t,i)=>`<button class="nav-item ${(t===title)?'active':''}" data-tab="${esc(t)}"><span class="nav-icon">${['◫','◷','♙','₹','⚙'][i] || '◫'}</span><span>${esc(t)}</span>${t==='Approvals'&&state.sessions.filter(s=>s.status==='pending').length?`<i class="nav-count">${state.sessions.filter(s=>s.status==='pending').length}</i>`:''}</button>`).join('');
-  $('#app').innerHTML = `<div class="app-shell"><aside class="sidebar"><a class="brand" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></a><div class="centre-chip"><span class="centre-dot"></span>${esc(state.settings.centreName || 'Integrity Centre')}</div><nav class="nav">${navItems}</nav><div class="sidebar-bottom"><div class="user-mini" id="editProfile" role="button" tabindex="0" title="Change my photo">${avatarHtml(state.profile,'')}<span><b>${esc(state.profile.name)}</b><small>${state.profile.role==='admin'?'Centre admin':state.profile.role==='accountant'?'Accountant':'Teacher'}</small></span></div><button id="signOut" class="signout">↪ <span>Sign out</span></button></div></aside><main class="main"><header class="mobile-header"><a class="brand compact" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></a><span class="mobile-actions"><button id="mobileProfile" class="text-button" aria-label="Change my photo">${avatarHtml(state.profile,'tiny-avatar')}</button><button id="mobileSignOut" class="text-button">Sign out</button></span></header><div class="content">${content}</div><nav class="mobile-nav">${navItems}</nav></main></div>`;
-  $('#signOut').onclick = $('#mobileSignOut').onclick = async () => { await signOut(auth); state.profile = null; loginScreen('teacher'); };
+  const tabs = admin ? ['Overview','Approvals','Team','Payroll','History','Settings','About & Terms'] : state.profile.role === 'accountant' ? ['Overview','Payroll','History','About & Terms'] : ['My hours','My payslips','History','About & Terms'];
+  const glyphs={'Overview':'▦','Approvals':'✓','Team':'♙','Payroll':'₹','History':'◷','Settings':'⚙','About & Terms':'ⓘ','My hours':'◷','My payslips':'₹'};
+  const navItems=tabs.map(t=>`<button class="nav-item ${(t===title)?'active':''}" data-tab="${esc(t)}"><span class="nav-icon">${glyphs[t]||'◫'}</span><span>${esc(t)}</span>${t==='Approvals'&&state.sessions.filter(s=>s.status==='pending').length?`<i class="nav-count">${state.sessions.filter(s=>s.status==='pending').length}</i>`:''}</button>`).join('');
+  $('#app').innerHTML = `<div class="app-shell"><aside class="sidebar"><a class="brand" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></a><div class="centre-chip"><span class="centre-dot"></span>${esc(state.settings.centreName || 'Integrity Centre')}</div><nav class="nav">${navItems}</nav><div class="sidebar-bottom"><div class="user-mini" id="editProfile" role="button" tabindex="0" title="Change my photo">${avatarHtml(state.profile,'')}<span><b>${esc(state.profile.name)}</b><small>${state.profile.role==='admin'?'Centre admin':state.profile.role==='accountant'?'Accountant':'Teacher'}</small></span></div><button id="signOut" class="signout">↪ <span>Sign out</span></button></div></aside><main class="main"><header class="mobile-header"><a class="brand compact" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></a><span class="mobile-actions"><button id="mobileProfile" class="text-button" aria-label="Change my photo">${avatarHtml(state.profile,'tiny-avatar')}</button><button id="mobileSignOut" class="text-button">Sign out</button></span></header><div class="content">${content}</div><nav class="mobile-nav">${navItems}</nav></main></div>`;
+  $$('.panel h2').forEach(h => {
+    const label=h.textContent.toLowerCase();
+    const [glyph,tone]=/payroll|salary|payment|payslip/.test(label)?['₹','green']:/teacher|accountant|team|profile|staff/.test(label)?['♙','blue']:/review|approval|session|class|timer/.test(label)?['◷','purple']:/backup|record|export/.test(label)?['↧','amber']:['▤','blue'];
+    const mark=document.createElement('span');mark.className=`section-icon ${tone}`;mark.setAttribute('aria-hidden','true');mark.textContent=glyph;h.prepend(mark);h.classList.add('with-icon');
+  });
+  $('#signOut').onclick = $('#mobileSignOut').onclick = async () => { try{await recordAudit({action:'auth.sign_out',entityType:'account',entityId:state.user?.uid,subjectUid:state.user?.uid,summary:'Signed out of the centre app.'});}catch{} await signOut(auth); state.profile = null; loginScreen('teacher'); };
   $('#editProfile').onclick = $('#mobileProfile').onclick = editMyPhoto;
   $('#editProfile').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editMyPhoto(); } };
   $$('.nav-item').forEach(button => button.onclick = () => { state.tab = button.dataset.tab; renderWorkspace(); });
+  if($('#reviewTerms'))$('#reviewTerms').onclick=async()=>{if(await acknowledgeTerms(false))await loadWorkspace();};
   if (state.preview) {
     document.querySelectorAll('.demo-banner').forEach(x=>x.remove());const banner=document.createElement('div');banner.className='demo-banner';banner.innerHTML='DEMO PREVIEW · Sample data only <button id="exitDemo">Exit demo</button>';
     document.body.append(banner);$('#exitDemo').onclick=()=>{state.preview=false;document.querySelector('.demo-banner')?.remove();renderDemoLogin();};
@@ -213,6 +294,8 @@ function shell(content, title = 'Overview') {
 }
 
 function renderTeacher() {
+  if(state.tab==='History'){shell(renderHistory(),'History');return;}
+  if(state.tab==='About & Terms'){shell(renderAboutTerms(),'About & Terms');return;}
   if (state.tab === 'My payslips') {
     shell(renderTeacherPayslips(), 'My payslips');
     $$('.teacher-slip').forEach(b=>b.onclick=()=>printSlip(state.user.uid,state.payroll.find(p=>p.id===b.dataset.id)));
@@ -229,20 +312,21 @@ function renderTeacher() {
   const shouldRemind = !hasToday && workDays.includes(weekday) && localNow >= (profile.shiftStart || '09:00');
   const liveMins = state.live ? Math.max(0, Math.floor((Date.now() - getTime(state.live.startedAt).getTime())/60000)) : 0;
   const runLong = Boolean(state.live) && liveMins > Number(profile.defaultHours||3)*60 + 30;
-  const historyRows = history.map(s => `<tr><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)} – ${timeLabel(s.endedAt)}${s.timeEdited?'<small class="table-sub">time entered by you</small>':''}</td><td>${durationLabel(sessionMinutesSafe(s))}<small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small></td><td><span class="status ${esc(s.status)}">${statusLabel(s.status)}</span></td><td>${s.status==='rejected'?`<button class="table-action request-correction" data-id="${esc(s.id)}">Ask admin</button>`:''}</td></tr>`).join('');
+  const historyRows = history.map(s => `<tr><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}${s.classLevel?` · ${esc(s.classLevel)}`:''}</span></td><td>${timeLabel(s.startedAt)} – ${timeLabel(s.endedAt)}${s.timeEdited?'<small class="table-sub">time entered by you</small>':''}</td><td>${durationLabel(sessionMinutesSafe(s))}<small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small></td><td><span class="status ${esc(s.status)}">${statusLabel(s.status)}</span>${s.reviewNote?`<small class="table-sub">Admin: ${esc(s.reviewNote)}</small>`:''}</td><td>${s.status==='rejected'?`<button class="table-action request-correction" data-id="${esc(s.id)}">Ask admin</button>`:''}</td></tr>`).join('');
   const content = `<div class="page-head"><div><div class="eyebrow">${dateLabel(new Date(),{weekday:'long',month:'long',day:'numeric'})}</div><h1>Good ${greeting()}, ${esc(profile.name.split(' ')[0])}</h1><p class="muted">Your hours are reviewed by the centre admin before they count toward payroll.</p></div><span class="pill soft">₹${Number(profile.rate||150).toLocaleString('en-IN')} / hour</span></div>
   ${runLong?`<div class="reminder amber-reminder"><span class="reminder-icon">!</span><div><b>Your class timer is still running</b><p>It has been running ${durationLabel(liveMins)}, longer than your usual ${Number(profile.defaultHours||3)} h. If you have finished, tap “I’ve left class”. If you left earlier, tap “I left earlier” and enter your real end time.</p></div></div>`:''}
   ${shouldRemind?`<div class="reminder"<span class="reminder-icon">◷</span><div><b>Haven’t logged today’s class yet?</b><p>Your usual start time is ${esc(profile.shiftStart || '09:00')}. Start your timer when your class begins.</p></div></div>`:''}
-  <div class="teacher-grid"><section class="panel timer-panel"><div class="panel-top"><div><div class="eyebrow">TODAY’S CLASS TIME</div><h2>${state.live?'Your class is in progress':'Ready when you are'}</h2></div><span class="live-dot ${state.live?'on':''}"></span></div>${state.live?`<div class="timer-display" id="timerDisplay">${durationLabel(liveMins)}</div><p class="muted">Started ${timeLabel(state.live.startedAt)} · ${state.live.sessionType==='extra'?'Extra class':'Regular hours'}</p><button id="endClass" class="danger full-width">I’ve left class <span>↗</span></button><p class="tiny muted center">Your end time will be recorded now and sent for review.</p><button id="fixEnd" class="text-button full-width" type="button">I left earlier. Set my end time</button>`:`<div class="timer-icon">◷</div><p class="muted">Tap when you enter class. TuitionOS will time the session for you.</p><label class="field-label">What are you teaching?<select id="sessionType"><option value="regular">Regular class</option><option value="extra">Extra class</option></select></label><label class="field-label">Class note <span class="optional">optional</span><input id="sessionNote" maxlength="120" placeholder="e.g. Grade 9 Mathematics"></label><button id="startClass" class="primary full-width">I’m in class now <span>→</span></button><button id="forgotStart" class="text-button full-width" type="button">I forgot to start earlier</button>`}</section>
+  <div class="teacher-grid"><section class="panel timer-panel"><div class="panel-top"><div><div class="eyebrow">TODAY’S CLASS TIME</div><h2>${state.live?'Your class is in progress':'Ready when you are'}</h2></div><span class="live-dot ${state.live?'on':''}"></span></div>${state.live?`<div class="timer-display" id="timerDisplay">${durationLabel(liveMins)}</div><p class="muted">Started ${timeLabel(state.live.startedAt)} · ${state.live.sessionType==='extra'?'Extra class':`Regular ${state.live.classLevel||'class'}`}</p><button id="endClass" class="danger full-width">I’ve left class <span>↗</span></button><p class="tiny muted center">Your end time will be recorded now and sent for review.</p><button id="fixEnd" class="text-button full-width" type="button">I left earlier. Set my end time</button>`:`<div class="timer-icon">◷</div><p class="muted">Tap when you enter class. TuitionOS will time the session for you.</p><label class="field-label">What are you teaching?<select id="sessionType"><option value="regular">Regular class</option><option value="extra">Extra class</option></select></label><label class="field-label" id="classLevelField">Which class?<select id="classLevel" required><option value="">Choose a class</option>${Array.from({length:12},(_,i)=>`<option value="${i+1}${['th','st','nd','rd'][i===0?1:i===1?2:i===2?3:0]} class">${i+1}${['th','st','nd','rd'][i===0?1:i===1?2:i===2?3:0]} class</option>`).join('')}</select></label><label class="field-label">Class note <span class="optional">optional</span><input id="sessionNote" maxlength="120" placeholder="e.g. Mathematics"></label><button id="startClass" class="primary full-width">I’m in class now <span>→</span></button><button id="forgotStart" class="text-button full-width" type="button">I forgot to start earlier</button>`}</section>
   <section class="panel today-panel"><div class="eyebrow">THIS MONTH</div><h2>Your hours at a glance</h2><div class="stats-row"><div><strong>${today.length}</strong><small>sessions today</small></div><div><strong>${state.sessions.filter(s=>s.status==='pending').length}</strong><small>waiting review</small></div><div><strong>${state.payroll.find(p=>p.status==='approved')?money(state.payroll.find(p=>p.status==='approved').netSalary):'—'}</strong><small>latest approved pay</small></div></div><div class="tip-box"><span>✦</span><p>Submitted sessions are locked. If something looks wrong, ask the admin to correct it.</p></div><div class="tip-box"><span>☎</span><p>Tip: add this page to your phone’s home screen (browser menu → Add to Home screen) so you can open it like an app.</p></div></section></div>
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">YOUR RECORD</div><h2>Recent class sessions</h2></div><span class="quiet">${state.sessions.length} total</span></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Time</th><th>Duration</th><th>Status</th><th></th></tr></thead><tbody>${historyRows||'<tr><td colspan="6" class="empty-row">Your submitted sessions will show here.</td></tr>'}</tbody></table></div></section>
   ${state.corrections.length?`<section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">FOLLOW-UP</div><h2>Correction requests</h2></div></div>${state.corrections.slice(0,5).map(c=>`<div class="list-row"><span>${esc(c.reason)}</span><span class="status ${esc(c.status||'pending')}">${statusLabel(c.status||'pending')}</span></div>`).join('')}</section>`:''}`;
   shell(content, 'My hours');
+  if ($('#classLevel')) $('#classLevel').innerHTML = `<option value="">Choose a class</option>${classLevels().map(level=>`<option value="${esc(level)}">${esc(level)}</option>`).join('')}`;
   if (state.live) {
     $('#endClass').onclick = () => endClass();
     $('#fixEnd').onclick = () => endClass(true);
     const timer = setInterval(() => { if (!$('#timerDisplay')) return clearInterval(timer); $('#timerDisplay').textContent = durationLabel(Math.floor((Date.now()-getTime(state.live.startedAt).getTime())/60000)); }, 15000);
-  } else { $('#startClass').onclick = startClass; $('#forgotStart').onclick = forgotStart; }
+  } else { $('#startClass').onclick = startClass; $('#forgotStart').onclick = forgotStart; $('#sessionType').onchange = () => { $('#classLevelField').hidden = $('#sessionType').value !== 'regular'; }; }
   $$('.request-correction').forEach(button => button.onclick = () => requestCorrection(button.dataset.id));
   if(state.preview)bindDemoTeacherControls();
 }
@@ -256,18 +340,22 @@ const parseIst = v => new Date(v + ':00+05:30');
 
 async function startClass() {
   const type = $('#sessionType').value; const note = $('#sessionNote').value.trim();
+  const classLevel = type === 'regular' ? $('#classLevel').value : '';
+  if (type === 'regular' && !classLevel) { notice('Choose the class before starting the timer.', 'error'); $('#classLevel').focus(); return; }
   if (type === 'extra' && note.length < 3) { notice('Add a short note for the extra class first.', 'error'); $('#sessionNote').focus(); return; }
-  await startClassAt(type, note, null);
+  await startClassAt(type, note, null, classLevel);
 }
-async function startClassAt(type, note, backdate) {
+async function startClassAt(type, note, backdate, classLevel = '') {
   const sessionRef = doc(collection(db, 'sessions'));
+  const auditRef=doc(collection(db,'auditLogs'));
   try {
     await runTransaction(db, async tx => {
       const activeRef = doc(db, 'activeSessions', state.user.uid); const active = await tx.get(activeRef);
       if (active.exists()) throw new Error('You already have a class timer running. End it before starting another.');
-      const data = { teacherId: state.user.uid, teacherName: state.profile.name, sessionId: sessionRef.id, sessionType: type, note, startedAt: backdate ? Timestamp.fromDate(backdate) : serverTimestamp() };
+      const data = { teacherId: state.user.uid, teacherName: state.profile.name, sessionId: sessionRef.id, sessionType: type, classLevel, note, startedAt: backdate ? Timestamp.fromDate(backdate) : serverTimestamp() };
       if (backdate) data.backdated = true;
       tx.set(activeRef, data);
+      tx.set(auditRef,auditPayload({action:'session.started',entityType:'class session',entityId:sessionRef.id,subjectUid:state.user.uid,summary:`Started ${type==='extra'?'an extra':'a regular'} class${classLevel?` (${classLevel})`:''}${backdate?' using a corrected start time':''}.`,details:{sessionType:type,classLevel,backdated:Boolean(backdate)}}));
     });
     await loadWorkspace(); notice(backdate ? 'Timer started from the time you entered.' : 'Class timer started. Tap “I’ve left class” when you finish.', 'success');
     return true;
@@ -278,17 +366,19 @@ async function forgotStart() {
   const dh = Number(state.profile.defaultHours || 3);
   const v = await formDialog({ eyebrow:'FORGOT TO START', title:'Enter your class time', intro:'Enter when your class really began. If it has already finished, also enter when it ended. The admin will see that you entered the time and must approve it.', fields:[
     { name:'type', label:'What did you teach?', type:'select', value:'regular', options:[['regular','Regular class'],['extra','Extra class']] },
-    { name:'note', label:'Class note (needed for extra class)', placeholder:'e.g. Grade 9 Mathematics' },
+      { name:'classLevel', label:'Which class?', type:'select', value:'', options:[['','Choose a class'],...classLevels().map(level=>[level,level])] },
+     { name:'note', label:'Class note (needed for extra class)', placeholder:'e.g. Mathematics' },
     { name:'startedAt', label:'Class started at (India time)', type:'datetime-local', value:istInputValue(new Date(Date.now() - dh*3600000)), required:true },
     { name:'endedAt', label:'Class ended at (leave empty if still in class)', type:'datetime-local', value:istInputValue(new Date()) } ], submit:'Save' });
   if (!v) return;
+  if (v.type === 'regular' && !v.classLevel) { notice('Choose the class.', 'error'); return; }
   if (v.type === 'extra' && v.note.length < 3) { notice('Add a short note for the extra class.', 'error'); return; }
   const start = parseIst(v.startedAt); const now = Date.now();
   if (!(start.getTime() <= now)) { notice('Start time cannot be in the future.', 'error'); return; }
   if (now - start.getTime() > MAX_BACK_MS - 60000) { notice('You can enter a time up to 2 days back. Ask the admin for older days.', 'error'); return; }
   const end = v.endedAt ? parseIst(v.endedAt) : null;
   if (end && (!(end > start) || end.getTime() > now + 60000)) { notice('End time must be after the start and not in the future.', 'error'); return; }
-  const ok = await startClassAt(v.type, v.note, now - start.getTime() < 120000 ? null : start);
+  const ok = await startClassAt(v.type, v.note, now - start.getTime() < 120000 ? null : start, v.classLevel);
   if (ok && end) await endClassAt(end.getTime() > now - 120000 ? null : end);
 }
 async function endClass(askTime) {
@@ -307,14 +397,16 @@ async function endClass(askTime) {
 }
 async function endClassAt(end) {
   const activeRef = doc(db, 'activeSessions', state.user.uid);
+  const auditRef=doc(collection(db,'auditLogs'));
   try {
     await runTransaction(db, async tx => {
       const active = await tx.get(activeRef); if (!active.exists()) throw new Error('No active class timer was found.');
       const s = active.data(); const sessionRef = doc(db, 'sessions', s.sessionId);
-      const data = { id:s.sessionId, teacherId:state.user.uid, teacherName:state.profile.name, sessionType:s.sessionType, note:s.note||'', startedAt:s.startedAt, endedAt:end ? Timestamp.fromDate(end) : serverTimestamp(), submittedAt:serverTimestamp(), status:'pending' };
+      const data = { id:s.sessionId, teacherId:state.user.uid, teacherName:state.profile.name, sessionType:s.sessionType, classLevel:s.classLevel||'', note:s.note||'', startedAt:s.startedAt, endedAt:end ? Timestamp.fromDate(end) : serverTimestamp(), submittedAt:serverTimestamp(), status:'pending' };
       if (end || s.backdated) data.timeEdited = true;
       tx.set(sessionRef, data);
       tx.delete(activeRef);
+      tx.set(auditRef,auditPayload({action:'session.submitted',entityType:'class session',entityId:s.sessionId,subjectUid:state.user.uid,summary:`Submitted ${s.sessionType==='extra'?'extra':'regular'} class time${s.classLevel?` (${s.classLevel})`:''} for approval.`,details:{sessionType:s.sessionType,classLevel:s.classLevel||'',timeEdited:Boolean(end||s.backdated)}}));
     });
     await loadWorkspace(); notice('Time submitted for admin review. Your history is now locked.', 'success');
   } catch (error) { notice(friendlyError(error), 'error'); }
@@ -338,7 +430,7 @@ function shrinkPhoto(file) {
 function editMyPhoto() {
   const dlg = document.createElement('dialog'); dlg.className = 'upi-dialog form-dialog';
   let chosen = null;
-  dlg.innerHTML = `<div class="dialog-close"><button type="button" aria-label="Close">×</button></div><div class="eyebrow">MY PROFILE</div><h2>${esc(state.profile.name)}</h2><p class="muted">Choose a clear photo of your face. It shows in the app and on your salary slip.</p><div class="photo-edit"><span id="photoPreview">${avatarHtml(state.profile,'big-avatar')}</span></div><form class="form-stack"><label>Photo<input id="photoFile" type="file" accept="image/*"></label><button class="primary full-width" id="photoSave" type="submit" disabled>Save photo</button>${safePhoto(state.profile)?'<button class="secondary full-width" id="photoRemove" type="button">Remove photo</button>':''}<p id="photoErr" class="error-text" aria-live="polite"></p></form>`;
+  dlg.innerHTML = `<div class="dialog-close"><button type="button" aria-label="Close">×</button></div><div class="eyebrow">MY PROFILE</div><h2>${esc(state.profile.name)}</h2><p class="muted">Choose a clear photo of your face. It shows in the app only.</p><div class="photo-edit"><span id="photoPreview">${avatarHtml(state.profile,'big-avatar')}</span></div><form class="form-stack"><label>Photo<input id="photoFile" type="file" accept="image/*"></label><button class="primary full-width" id="photoSave" type="submit" disabled>Save photo</button>${safePhoto(state.profile)?'<button class="secondary full-width" id="photoRemove" type="button">Remove photo</button>':''}<p id="photoErr" class="error-text" aria-live="polite"></p></form>`;
   document.body.append(dlg); dlg.showModal();
   $('.dialog-close button', dlg).onclick = () => dlg.close();
   dlg.addEventListener('close', () => dlg.remove());
@@ -359,8 +451,9 @@ function editMyPhoto() {
   if ($('#photoRemove', dlg)) $('#photoRemove', dlg).onclick = () => save('');
 }
 async function requestCorrection(sessionId) {
-  const reason = prompt('What needs correcting? Your admin will review the request.'); if (!reason?.trim()) return;
-  try { await setDoc(doc(collection(db,'correctionRequests')), { teacherId:state.user.uid, sessionId, reason:reason.trim(), createdAt:serverTimestamp(), status:'pending' }); await loadWorkspace(); notice('Correction request sent.', 'success'); }
+  const v=await formDialog({eyebrow:'SESSION FOLLOW-UP',title:'Request a correction',intro:'Tell the centre admin what needs changing. They will review your request.',fields:[{name:'reason',label:'What needs correcting?',type:'textarea',required:true,placeholder:'Describe the date, time, or other detail'}],submit:'Send correction request'}); if(!v?.reason)return;
+  if(state.preview){state.corrections.unshift({id:`demo-${Date.now()}`,teacherId:state.user.uid,sessionId,reason:v.reason,status:'pending',createdAt:new Date()});renderTeacher();notice('Correction request added (demo).','success');return;}
+  try { const ref=doc(collection(db,'correctionRequests'));await commitBatch(batch=>{batch.set(ref,{teacherId:state.user.uid,sessionId,reason:v.reason,createdAt:serverTimestamp(),status:'pending'});addAuditToBatch(batch,{action:'correction.requested',entityType:'class session',entityId:sessionId,subjectUid:state.user.uid,summary:'Requested a correction to a class record.',details:{reason:v.reason}});});await loadWorkspace(); notice('Correction request sent.', 'success'); }
   catch (error) { notice(friendlyError(error), 'error'); }
 }
 
@@ -382,7 +475,7 @@ function renderAdmin() {
     ${backupBannerHtml(isAdmin)}<div class="metric-grid"><section class="metric-card"><span class="metric-icon purple">◷</span><small>Needs your review</small><strong>${pendingSessions.length}</strong><span>${pendingProfiles.length} account requests</span></section><section class="metric-card"><span class="metric-icon blue">♙</span><small>Active teachers</small><strong>${teachers.filter(t=>t.active).length}</strong><span>${teachers.length} teacher accounts</span></section><section class="metric-card"><span class="metric-icon orange">◉</span><small>Live class timers</small><strong>${activeTimers.length}</strong><span>In progress right now</span></section><section class="metric-card"><span class="metric-icon green">₹</span><small>Approved hours this month</small><strong>${(approvedMonth.reduce((a,s)=>a+sessionMinutesSafe(s),0)/60).toFixed(2)}h</strong><span>Regular and extra classes</span></section></div>
     ${liveHtml(isAdmin)}<div class="overview-grid"><section class="panel"><div class="panel-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2>What needs attention</h2></div><button class="table-action" data-jumpto="Approvals">See all →</button></div>${pendingSessions.slice(0,5).map(s=>`<div class="list-row">${avatarHtml(userById(s.teacherId)||{name:s.teacherName},'tiny-avatar')}<span class="list-main"><b>${esc(s.teacherName)}</b><small>${s.sessionType==='extra'?'Extra class':'Regular class'} · ${dateLabel(s.startedAt)} · ${durationLabel(sessionMinutesSafe(s))} (counts as ${durationLabel(paidMinutes(s))})</small></span><button class="outline-button approve-session" data-id="${esc(s.id)}">Review</button></div>`).join('')||'<div class="empty-card">All caught up. No class sessions need review.</div>'}</section><section class="panel"><div class="panel-heading"><div><div class="eyebrow">MONTHLY PAYROLL</div><h2>${esc(state.month)}</h2></div><button class="table-action" data-jumpto="Payroll">Open →</button></div>${monthPreview.slice(0,5).map(x=>`<div class="payroll-mini"><span>${esc(x.teacher.name)}</span><b>${money(x.values.netSalary)}</b></div>`).join('')||'<div class="empty-card">Approve class hours to preview payroll.</div>'}<div class="quiet-total"><span>Estimated net payroll</span><strong>${money(monthPreview.reduce((sum,x)=>sum+x.values.netSalary,0))}</strong></div></section></div>`;
   } else if (state.tab === 'Approvals') {
-    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
+    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':`Regular${s.classLevel?` · ${esc(s.classLevel)}`:''}`}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">TEACHER FOLLOW-UPS</div><h2>Correction requests</h2></div></div>${state.corrections.filter(c=>c.status==='pending').map(c=>`<div class="list-row"><span class="list-main"><b>${esc(userById(c.teacherId)?.name||'Teacher')}</b><small>Session ${esc(c.sessionId)} · ${esc(c.reason)}</small></span><button class="outline-button resolve-request" data-id="${esc(c.id)}">Mark reviewed</button></div>`).join('')||'<div class="empty-card">No correction requests.</div>'}</section>`;
   } else if (state.tab === 'Team') {
     content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><div class="row-actions">${isAdmin?'<button id="addTeacher" class="primary">Add teacher</button>':''}<span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div></div>
@@ -390,7 +483,9 @@ function renderAdmin() {
     ${isAdmin&&declinedProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">DECLINED</div><h2>Rejected requests <span class="count-bubble">${declinedProfiles.length}</span></h2></div></div>${declinedProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}${u.phone?` · ${esc(u.phone)}`:''}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<button class="secondary small-button reopen-user" data-id="${esc(u.uid)}">Reconsider</button><button class="danger small-button remove-user" data-id="${esc(u.uid)}">Remove</button></div>`).join('')}</section>`:''}
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button> <button class="table-action delete-teacher" data-id="${esc(t.uid)}" style="color:var(--red)">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
     ${staff.some(u=>u.role==='accountant')?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">PAYROLL ACCESS</div><h2>Accountants</h2></div></div>${staff.filter(u=>u.role==='accountant').map(u=>`<div class="list-row"><span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></span><span class="status ${u.active?'approved':'inactive'}">${u.active?'Active':'Disabled'}</span></div>`).join('')}</section>`:''}`;
-  } else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
+  } else if (state.tab === 'History') content = renderHistory();
+  else if (state.tab === 'About & Terms') content = renderAboutTerms();
+  else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
   else if (state.tab === 'Settings') content = renderSettings(isAdmin);
   else if (state.tab === 'My payslips') content = renderTeacherPayslips();
   shell(content, state.tab);
@@ -418,18 +513,18 @@ function renderPayroll(teachers, isAdmin) {
   }).join('');
   const pending = state.sessions.filter(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month).length;
   const approved = state.sessions.filter(s=>s.status==='approved'&&istMonth(s.startedAt)===state.month).length;
-  return `<div class="page-head"><div><div class="eyebrow">PAYROLL STUDIO</div><h1>Monthly payroll</h1><p class="muted">Only approved class time is counted. Extra classes are shown separately.</p></div><label class="month-picker">Pay month<input id="payMonth" type="month" value="${esc(state.month)}"></label></div>
+  return `<div class="page-head"><div class="payroll-heading"><span class="section-icon green payroll-brand" aria-hidden="true">₹</span><div><div class="eyebrow">PAYROLL STUDIO</div><h1>Monthly payroll</h1><p class="muted">Only approved class time is counted. Extra classes are shown separately.</p></div></div><label class="month-picker">Pay month<input id="payMonth" type="month" value="${esc(state.month)}"></label></div>
   <div class="payroll-status-bar"><span><i class="status-dot"></i>${approved} approved sessions</span><span><i class="status-dot amber-dot"></i>${pending} waiting for review</span><span>Rate varies by teacher · INR</span></div>
   ${pending?`<div class="reminder amber-reminder"><span>!</span><div><b>${pending} submitted session${pending===1?'':'s'} still need review</b><p>Review them before finalising this month’s salary.</p></div><button class="table-action" data-jumpto="Approvals">Review now →</button></div>`:''}
-  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">SUMMARY</div><h2>${esc(payPeriod(state.month))}</h2></div><div class="row-actions"><button id="exportExcel" class="secondary">Download Excel</button><button id="preparePayroll" class="primary" ${pending?'disabled title="Review pending sessions first"':''}>${state.payroll.some(p=>p.month===state.month&&p.status==='approved')?'Refresh drafts':'Save payroll drafts'}</button>${isAdmin?`<button id="approvePayroll" class="primary" ${pending?'disabled':''}>Approve salaries</button>`:''}</div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Regular</th><th>Extra classes</th><th>Gross earnings</th><th>Net salary</th><th>Status</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7" class="empty-row">Approve teacher accounts to prepare payroll.</td></tr>'}</tbody></table></div><div class="table-note">Pay is calculated from approved hours × each teacher’s rate. Extra-class pay is listed separately. Admin approval locks the month’s salary figures.</div></section>
+  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">SUMMARY</div><h2>${esc(payPeriod(state.month))}</h2></div><div class="row-actions"><button id="exportExcel" class="secondary">↓ Download monthly backup</button><button id="preparePayroll" class="primary" ${pending?'disabled title="Review pending sessions first"':''}>${state.payroll.some(p=>p.month===state.month&&p.status==='approved')?'Refresh drafts':'Save payroll drafts'}</button>${isAdmin?`<button id="approvePayroll" class="primary" ${pending?'disabled':''}>Review & approve</button>`:''}</div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Regular</th><th>Extra classes</th><th>Gross earnings</th><th>Net salary</th><th>Status</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7" class="empty-row">Approve teacher accounts to prepare payroll.</td></tr>'}</tbody></table></div><div class="table-note">Pay is calculated from approved hours × each teacher’s rate. Extra-class pay is listed separately. Admin approval locks the month’s salary figures.</div></section>
   <section class="panel"><div class="panel-heading"><div><div class="eyebrow">REVIEW & ADJUST</div><h2>Salary details</h2><p class="muted">Add incentives or deductions from the payslip before approval.</p></div></div><div class="adjust-list">${editableRows||'<div class="empty-card">No active teachers yet.</div>'}</div></section>
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">PAYMENT TRACKER</div><h2>Approved salaries</h2></div></div>${state.payroll.filter(p=>p.month===state.month&&p.status==='approved').map(p=>{const t=userById(p.teacherId)||teachers.find(x=>x.uid===p.teacherId);const vpa=state.privateTeachers.find(x=>x.uid===p.teacherId)?.upiId||'';return `<div class="list-row"><span class="list-main"><b>${esc(t?.name||p.teacherName)}</b><small>${esc(vpa||'Add a teacher UPI ID in Team settings')}</small></span><strong>${money(p.netSalary)}</strong>${p.paid?`<span class="status paid">Paid</span><small>${esc(p.utr||'')}</small>`:`${isAdmin?`<button class="outline-button upi-button" data-id="${esc(p.teacherId)}">Pay by UPI</button><button class="table-action mark-paid" data-id="${esc(p.teacherId)}">Mark paid</button>`:'<span class="status approved">Approved</span>'}`}</div>`}).join('')||'<div class="empty-card">Approve the salary month to start payment tracking.</div>'}</section>`;
 }
 function renderSettings(isAdmin) {
-  return `<div class="page-head"><div><div class="eyebrow">CENTRE PREFERENCES</div><h1>Settings</h1><p class="muted">A few details to make TuitionOS yours.</p></div></div><div class="settings-grid"><section class="panel"><div class="eyebrow">CENTRE</div><h2>Centre details</h2><form id="centreForm" class="form-stack"><label>Centre name<input name="centreName" value="${esc(state.settings.centreName||CENTRE_DEFAULT.name)}"></label><label>Address on salary slips<input name="centreAddress" value="${esc(state.settings.centreAddress??CENTRE_DEFAULT.address)}"></label><label>Phone on slips<input name="centrePhone" value="${esc(state.settings.centrePhone??CENTRE_DEFAULT.phone)}"></label><label>Email on slips<input name="centreEmail" type="email" value="${esc(state.settings.centreEmail??CENTRE_DEFAULT.email)}"></label><label>Default hourly rate<input name="defaultRate" type="number" min="1" value="${Number(state.settings.defaultRate||150)}"></label><button class="primary" ${isAdmin?'':'disabled'}>Save settings</button></form></section><section class="panel"><div class="eyebrow">ACCESS</div><h2>Admin login</h2><p class="muted">Admin email: ${esc(state.profile.email)}. Change it through Firebase account security so the new address is verified.</p><p class="small">Only this admin role can approve teacher access, class hours, salaries and UPI payments.</p></section><section class="panel"><div class="eyebrow">SAFETY COPY</div><h2>Download records</h2><p class="muted">Keep your own copy of the current month’s Excel summary in a safe place. ${state.settings.lastBackupAt?`Last backup: ${dateLabel(state.settings.lastBackupAt,{year:'numeric'})}.`:'No backup downloaded yet.'}</p><button id="settingsExport" class="secondary">Download monthly Excel</button></section></div><div class="build-foot">Currency: Indian rupees · Time zone: India Standard Time · Version 1.0</div>`;
+  return `<div class="page-head"><div><div class="eyebrow">CENTRE PREFERENCES</div><h1>Settings</h1><p class="muted">Centre details, class names and payroll backup.</p></div></div><div class="settings-grid"><section class="panel"><div class="eyebrow">CENTRE</div><h2>Centre details</h2><form id="centreForm" class="form-stack"><label>Centre name<input name="centreName" value="${esc(state.settings.centreName||CENTRE_DEFAULT.name)}"></label><label>Address on salary slips<input name="centreAddress" value="${esc(state.settings.centreAddress??CENTRE_DEFAULT.address)}"></label><label>Phone on slips<input name="centrePhone" value="${esc(state.settings.centrePhone??CENTRE_DEFAULT.phone)}"></label><label>Email on slips<input name="centreEmail" type="email" value="${esc(state.settings.centreEmail??CENTRE_DEFAULT.email)}"></label><label>Default hourly rate<input name="defaultRate" type="number" min="1" value="${Number(state.settings.defaultRate||150)}"></label><label>Class names<textarea name="classLevels" rows="7" maxlength="1000" placeholder="One class name per line">${esc(classLevels().join('\n'))}</textarea><small class="field-hint">Teachers will see these in the regular class dropdown.</small></label><button class="primary" ${isAdmin?'':'disabled'}>Save settings</button></form></section><section class="panel"><div class="eyebrow">ACCESS</div><h2>Admin login</h2><p class="muted">Admin email: ${esc(state.profile.email)}. Change it through Firebase account security so the new address is verified.</p><p class="small">Only this admin role can approve teacher access, class hours, salaries and UPI payments.</p></section><section class="panel"><div class="eyebrow">SAFETY COPY</div><h2>Monthly backup</h2><p class="muted">${state.settings.lastBackupAt?`Last downloaded ${dateLabel(state.settings.lastBackupAt,{year:'numeric'})}.`:'No backup downloaded yet.'} Save a copy of payroll and session records to your device each month.</p><button id="settingsExport" class="secondary">Download this month’s backup</button></section></div><div class="build-foot">Currency: Indian rupees · Time zone: India Standard Time · Version 1.0</div>`;
 }
 function renderTeacherPayslips() {
-  const rows = state.payroll.filter(p=>p.status==='approved').map(p=>`<div class="list-row"><span class="list-main"><b>${esc(p.month)}</b><small>${money(p.netSalary)} net salary</small></span><button class="outline-button teacher-slip" data-id="${esc(p.id)}">View payslip</button></div>`).join('');
+  const rows = state.payroll.filter(p=>p.status==='approved').map(p=>`<div class="list-row"><span class="list-main"><b>${esc(p.month)}</b><small>${money(p.netSalary)} net salary${p.approvalNote?` · Admin: ${esc(p.approvalNote)}`:''}</small></span><button class="outline-button teacher-slip" data-id="${esc(p.id)}">View payslip</button></div>`).join('');
   return `<div class="page-head"><div><div class="eyebrow">YOUR PAY RECORDS</div><h1>Payslips</h1><p class="muted">Only admin-approved salaries appear here.</p></div></div><section class="panel">${rows||'<div class="empty-card">Your approved payslips will appear here.</div>'}</section>`;
 }
 
@@ -446,7 +541,7 @@ function bindAdminActions(isAdmin) {
   $$('.remove-user').forEach(b=>b.onclick=()=>removeProfile(b.dataset.id));
   $$('.edit-teacher').forEach(b=>b.onclick=()=>editTeacher(b.dataset.id));
   $$('.delete-teacher').forEach(b=>b.onclick=()=>deleteTeacher(b.dataset.id));
-  $$('.resolve-request').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'correctionRequests',b.dataset.id),{status:'reviewed',reviewedAt:serverTimestamp(),reviewedBy:state.user.uid});await loadWorkspace();}catch(e){notice(friendlyError(e),'error')}});
+  $$('.resolve-request').forEach(b=>b.onclick=async()=>{const req=state.corrections.find(c=>c.id===b.dataset.id);try{await auditedUpdate('correctionRequests',b.dataset.id,{status:'reviewed',reviewedAt:serverTimestamp(),reviewedBy:state.user.uid},{action:'correction.reviewed',entityType:'correction request',entityId:b.dataset.id,subjectUid:req?.teacherId,subjectName:userById(req?.teacherId)?.name,summary:'Admin reviewed a teacher correction request.',details:{sessionId:req?.sessionId}});await loadWorkspace();}catch(e){notice(friendlyError(e),'error')}});
   if ($('#preparePayroll')) $('#preparePayroll').onclick=savePayrollDrafts;
   if ($('#approvePayroll')) $('#approvePayroll').onclick=approvePayrolls;
   if ($('#exportExcel')) $('#exportExcel').onclick=()=>exportWorkbook(state.month);
@@ -483,17 +578,18 @@ async function deleteTeacher(uid) {
 async function rejectProfile(uid) {
   const user = userById(uid); if (!user) return;
   if (!confirm(`Reject ${user.name}'s request?\n\nThey will see that the request was declined. You can reconsider it later.`)) return;
-  try { await updateDoc(doc(db,'users',uid),{ role:'rejected', active:false, rejectedAt:serverTimestamp(), rejectedBy:state.user.uid }); await loadWorkspace(); notice('Request rejected.', 'success'); }
+  try { await auditedUpdate('users',uid,{ role:'rejected', active:false, rejectedAt:serverTimestamp(), rejectedBy:state.user.uid },{action:'teacher.access_rejected',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user.name,summary:'Admin declined the centre access request.'}); await loadWorkspace(); notice('Request rejected.', 'success'); }
   catch (e) { notice(friendlyError(e), 'error'); }
 }
 async function reopenProfile(uid) {
-  try { await updateDoc(doc(db,'users',uid),{ role:'pending', active:false }); await loadWorkspace(); notice('Moved back to waiting for approval.', 'success'); }
+  const user=userById(uid);
+  try { await auditedUpdate('users',uid,{ role:'pending', active:false },{action:'teacher.access_reopened',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user?.name,summary:'Admin reopened the access request for another review.'}); await loadWorkspace(); notice('Moved back to waiting for approval.', 'success'); }
   catch (e) { notice(friendlyError(e), 'error'); }
 }
 async function removeProfile(uid) {
   const user = userById(uid); if (!user) return;
   if (!confirm(`Remove ${user.name}'s request completely?\n\nTheir login (${user.email}) stays in Firebase Authentication until you delete it there.`)) return;
-  try { await deleteDoc(doc(db,'users',uid)); await loadWorkspace(); notice('Removed.', 'success'); }
+  try { await commitBatch(batch=>{batch.delete(doc(db,'users',uid));addAuditToBatch(batch,{action:'teacher.access_removed',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user.name,summary:'Admin removed this staff profile from the centre.'});}); await loadWorkspace(); notice('Removed.', 'success'); }
   catch (e) { notice(friendlyError(e), 'error'); }
 }
 async function approveProfile(uid) {
@@ -503,8 +599,8 @@ async function approveProfile(uid) {
   if (!v) return;
   const teacher = role === 'teacher';
   try {
-    await updateDoc(doc(db,'users',uid),{ role, active:true, rate:Math.round(v.rate), defaultHours:teacher?v.defaultHours:null, shiftStart:teacher?v.shiftStart:null, workDays:teacher?(v.workDays.length?v.workDays:[1,2,3,4,5,6]):null, department:teacher?v.department:'', employeeId:teacher?v.employeeId:'', joinDate:teacher?v.joinDate:'', designation:teacher?(v.designation||'Teacher'):'Accountant', approvedAt:serverTimestamp(), approvedBy:state.user.uid });
-    if (teacher && (v.upiId || v.phone)) await setDoc(doc(db,'teacherPrivate',uid),{ upiId:v.upiId||'', phone:v.phone||'', updatedAt:serverTimestamp(), updatedBy:state.user.uid },{ merge:true });
+    const changes={ role, active:true, rate:Math.round(v.rate), defaultHours:teacher?v.defaultHours:null, shiftStart:teacher?v.shiftStart:null, workDays:teacher?(v.workDays.length?v.workDays:[1,2,3,4,5,6]):null, department:teacher?v.department:'', employeeId:teacher?v.employeeId:'', joinDate:teacher?v.joinDate:'', designation:teacher?(v.designation||'Teacher'):'Accountant', approvedAt:serverTimestamp(), approvedBy:state.user.uid };
+    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);if(teacher&&(v.upiId||v.phone))batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId||'',phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});addAuditToBatch(batch,{action:'teacher.access_approved',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user.name,summary:`Approved ${role} access with an initial hourly rate of ${money(changes.rate)}.`,details:{role,initialRate:changes.rate}});});
     await loadWorkspace(); notice(`${user.name} can now sign in.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
 }
@@ -543,13 +639,13 @@ async function addTeacherFromAdmin() {
     });
     profileCreated=true;
     if (!v.password) await authApi.sendPasswordResetEmail(inviteAuth,email);
-    await updateDoc(doc(db,'users',createdUser.uid),{
+     await auditedUpdate('users',createdUser.uid,{
       role:'teacher', active:true,
       rate:Math.round(Number(state.settings.defaultRate)||150),
       defaultHours:3, shiftStart:'09:00', workDays:[1,2,3,4,5,6],
       department:'', employeeId:'', joinDate:'', designation:'Teacher',
       approvedAt:serverTimestamp(), approvedBy:state.user.uid
-    });
+     },{action:'teacher.access_approved',entityType:'staff account',entityId:createdUser.uid,subjectUid:createdUser.uid,subjectName:name,summary:`Created and activated a teacher account at ${money(Math.round(Number(state.settings.defaultRate)||150))} per hour.`,details:{role:'teacher',initialRate:Math.round(Number(state.settings.defaultRate)||150)}});
     teacherActivated=true;
     await loadWorkspace();
     notice(v.password
@@ -574,10 +670,10 @@ async function editTeacher(uid) {
   const priv = state.privateTeachers.find(p=>p.uid===uid) || {};
   const v = await formDialog({ eyebrow:'TEACHER SETTINGS', title:t.name, fields:teacherFields(t, priv, true), submit:'Save changes' });
   if (!v) return;
-  if (state.preview) { Object.assign(t,{ rate:v.rate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active }); renderAdmin(); notice('Saved (demo).','success'); return; }
+  if (state.preview) { const oldRate=t.rate;Object.assign(t,{ rate:v.rate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active });await recordAudit({action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(oldRate||150)} → ${money(v.rate)}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate:oldRate||150,newRate:v.rate,active:v.active}});renderAdmin(); notice('Saved (demo).','success'); return; }
   try {
-    await updateDoc(doc(db,'users',uid),{ rate:Math.round(v.rate), defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6], department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active, updatedAt:serverTimestamp(), updatedBy:state.user.uid });
-    await setDoc(doc(db,'teacherPrivate',uid),{ upiId:v.upiId, phone:v.phone||'', updatedAt:serverTimestamp(), updatedBy:state.user.uid },{ merge:true });
+    const newRate=Math.round(v.rate),changes={rate:newRate,defaultHours:v.defaultHours,shiftStart:v.shiftStart,workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6],department:v.department,employeeId:v.employeeId,designation:v.designation||'Teacher',joinDate:v.joinDate,active:v.active,updatedAt:serverTimestamp(),updatedBy:state.user.uid};
+    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId,phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});addAuditToBatch(batch,{action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(t.rate||150)} → ${money(newRate)}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate:t.rate||150,newRate,active:v.active}});});
     await loadWorkspace(); notice('Teacher settings saved.','success');
   } catch(e){ notice(friendlyError(e),'error'); }
 }
@@ -587,15 +683,15 @@ function backupBannerHtml(isAdmin) {
   if (!isAdmin || !state.sessions.length) return '';
   const last = state.settings.lastBackupAt ? getTime(state.settings.lastBackupAt) : null;
   const days = last ? Math.floor((Date.now() - last.getTime()) / 86400000) : null;
-  if (last && days < 30) return '';
-  return `<div class="reminder amber-reminder"><span class="reminder-icon">!</span><div><b>${last ? `Your last Excel backup was ${days} days ago` : 'You have not downloaded a backup yet'}</b><p>The free Firebase plan has no automatic backups. Download this month’s Excel file and keep it somewhere safe.</p></div><button class="table-action" id="backupNow">Download backup →</button></div>`;
+  const current=last&&days<30;
+  return `<div class="reminder backup-reminder ${current?'backup-current':'amber-reminder'}"><span class="reminder-icon">${current?'✓':'↓'}</span><div><b>${current?`Backup downloaded ${days===0?'today':`${days} days ago`}`:last?`Backup is ${days} days old`:'No monthly backup downloaded yet'}</b><p>Save this month’s payroll and session records to your device. ${current?'Keep the downloaded file somewhere safe.':'A backup keeps a copy outside your app.'}</p></div><button class="outline-button" id="backupNow">Download monthly backup</button></div>`;
 }
 function liveHtml(isAdmin) {
   const live = state.live || []; if (!live.length) return '';
   const rows = live.map(l => {
     const t = userById(l.teacherId); const mins = Math.max(0, Math.floor((Date.now() - getTime(l.startedAt).getTime()) / 60000));
     const long = mins > Number(t?.defaultHours || 3) * 60 + 30;
-    return `<div class="list-row">${avatarHtml(userById(l.teacherId)||{name:l.teacherName},'tiny-avatar')}<span class="list-main"><b>${esc(l.teacherName)}</b><small>${l.sessionType==='extra'?'Extra class':'Regular'} · started ${timeLabel(l.startedAt)} · running ${durationLabel(mins)}${long?' · <span class="table-alert">longer than usual, may have forgotten to tap “I’ve left”</span>':''}</small></span>${isAdmin?`<button class="outline-button close-timer" data-id="${esc(l.teacherId)}">Close timer</button>`:''}</div>`;
+    return `<div class="list-row">${avatarHtml(userById(l.teacherId)||{name:l.teacherName},'tiny-avatar')}<span class="list-main"><b>${esc(l.teacherName)}</b><small>${l.sessionType==='extra'?'Extra class':`Regular${l.classLevel?` · ${esc(l.classLevel)}`:''}`} · started ${timeLabel(l.startedAt)} · running ${durationLabel(mins)}${long?' · <span class="table-alert">longer than usual, may have forgotten to tap “I’ve left”</span>':''}</small></span>${isAdmin?`<button class="outline-button close-timer" data-id="${esc(l.teacherId)}">Close timer</button>`:''}</div>`;
   }).join('');
   return `<section class="panel live-panel"><div class="panel-heading"><div><div class="eyebrow">RIGHT NOW</div><h2>Classes in progress</h2></div></div>${rows}</section>`;
 }
@@ -618,12 +714,13 @@ function bulkHtml(pending) {
 }
 async function approveMany(ids, label) {
   if (!ids.length) return;
-  if (!confirm(`Approve ${label}?\n\nThis counts the hours towards pay.`)) return;
-  if (state.preview) { ids.forEach(id => { const x = state.sessions.find(q=>q.id===id); if (x) x.status = 'approved'; }); renderAdmin(); notice('Approved (demo).', 'success'); return; }
+  const v = await formDialog({eyebrow:'BULK REVIEW',title:'Approve sessions',intro:`${label}. This note will appear in each teacher’s session history.`,fields:[{name:'reviewNote',label:'Approval note',type:'textarea',required:true,placeholder:'e.g. Checked against the class schedule'}],submit:'Approve selected sessions'});
+  if (!v?.reviewNote) return;
+  if (state.preview) { ids.forEach(id => { const x = state.sessions.find(q=>q.id===id); if (x) { x.status = 'approved'; x.reviewNote = v.reviewNote;state.auditLogs.unshift({id:`demo-${Date.now()}-${id}`,action:'session.approved',entityType:'class session',entityId:id,actorUid:state.user.uid,actorName:state.profile.name,actorRole:state.profile.role,subjectUid:x.teacherId,subjectName:x.teacherName,summary:`Approved class session. ${v.reviewNote}`,createdAt:new Date()}); } }); renderAdmin(); notice('Approved with note (demo).', 'success'); return; }
   try {
-    for (let i = 0; i < ids.length; i += 400) {
-      const part = ids.slice(i, i + 400);
-      await commitBatch(b => part.forEach(id => b.update(doc(db,'sessions',id),{ status:'approved', reviewedAt:serverTimestamp(), reviewedBy:state.user.uid, reviewNote:'' })));
+    for (let i = 0; i < ids.length; i += 200) {
+      const part = ids.slice(i, i + 200);
+       await commitBatch(b => part.forEach(id => {const session=state.sessions.find(s=>s.id===id);b.update(doc(db,'sessions',id),{ status:'approved', reviewedAt:serverTimestamp(), reviewedBy:state.user.uid, reviewNote:v.reviewNote });addAuditToBatch(b,{action:'session.approved',entityType:'class session',entityId:id,subjectUid:session?.teacherId,subjectName:session?.teacherName,summary:`Approved class session with note: ${v.reviewNote}`,details:{paidMinutes:session?paidMinutes(session):0,sessionType:session?.sessionType||''}});}));
     }
     await loadWorkspace(); notice(`${ids.length} session(s) approved.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
@@ -639,7 +736,7 @@ async function closeTimer(teacherId) {
   const end = new Date(v.endedAt + ':00+05:30');
   if (!(end > start) || end > new Date(Date.now() + 60000)) { notice('End time must be after the start and not in the future.','error'); return; }
   if (state.preview) {
-    state.sessions.unshift({ id:`demo-${Date.now()}`, teacherId, teacherName:live.teacherName, sessionType:live.sessionType, note:live.note||'', startedAt:start, endedAt:end, status:'pending', closedByAdmin:true, adminNote:v.adminNote });
+    state.sessions.unshift({ id:`demo-${Date.now()}`, teacherId, teacherName:live.teacherName, sessionType:live.sessionType, classLevel:live.classLevel||'', note:live.note||'', startedAt:start, endedAt:end, status:'pending', closedByAdmin:true, adminNote:v.adminNote });
     state.live = state.live.filter(x=>x.teacherId!==teacherId); renderAdmin(); notice('Timer closed (demo).','success'); return;
   }
   try {
@@ -647,32 +744,39 @@ async function closeTimer(teacherId) {
       const ref = doc(db,'activeSessions',teacherId); const snap = await tx.get(ref);
       if (!snap.exists()) throw new Error('That timer was already closed.');
       const a = snap.data();
-      tx.set(doc(db,'sessions',a.sessionId), { id:a.sessionId, teacherId, teacherName:a.teacherName, sessionType:a.sessionType, note:a.note||'', startedAt:a.startedAt, endedAt:Timestamp.fromDate(end), submittedAt:serverTimestamp(), status:'pending', closedByAdmin:true, adminNote:v.adminNote, closedBy:state.user.uid });
+      tx.set(doc(db,'sessions',a.sessionId), { id:a.sessionId, teacherId, teacherName:a.teacherName, sessionType:a.sessionType, classLevel:a.classLevel||'', note:a.note||'', startedAt:a.startedAt, endedAt:Timestamp.fromDate(end), submittedAt:serverTimestamp(), status:'pending', closedByAdmin:true, adminNote:v.adminNote, closedBy:state.user.uid });
       tx.delete(ref);
+      tx.set(doc(collection(db,'auditLogs')),auditPayload({action:'timer.closed_by_admin',entityType:'class session',entityId:a.sessionId,subjectUid:teacherId,subjectName:a.teacherName,summary:`Closed a running ${a.sessionType==='extra'?'extra':'regular'} class timer; submitted it for review.`,details:{adminNote:v.adminNote,classLevel:a.classLevel||''}}));
     });
     await loadWorkspace(); notice('Timer closed. Review it under Approvals.','success');
   } catch(e){ notice(friendlyError(e),'error'); }
 }
 async function reviewSession(id, status) {
   const s=state.sessions.find(x=>x.id===id); if(!s)return;
-  const reason=status==='rejected'?prompt('Why does this entry need correcting?'):'';
-  if(status==='rejected'&&!reason?.trim())return;
   const extra={};
+  const fields=[{name:'reviewNote',label:status==='approved'?'Approval note':'Correction note',type:'textarea',required:true,placeholder:status==='approved'?'e.g. Checked against the class schedule':'Explain what needs correcting'}];
   if(status==='approved'){
     const actual=sessionMinutesSafe(s), suggested=paidMinutes(s)/60;
-    const ans=prompt(`Actual time: ${Math.floor(actual/60)}h ${actual%60}m.\nHours to pay for this session (e.g. 3 or 2.5):`, String(suggested));
-    if(ans===null)return;
-    const h=Number(String(ans).replace(',','.'));
+    fields.push({name:'paidHours',label:`Hours to pay (actual: ${Math.floor(actual/60)}h ${actual%60}m)`,type:'number',value:suggested,min:0,max:24,step:0.25,required:true});
+  }
+  const v=await formDialog({eyebrow:'SESSION REVIEW',title:status==='approved'?'Approve class session':'Send back for correction',intro:status==='approved'?'Add a note for the teacher and confirm the payable time.':'Explain what needs correcting so the teacher knows what to fix.',fields,submit:status==='approved'?'Approve session':'Send correction note'});
+  if(!v)return;
+  if(status==='approved'){
+    const h=Number(String(v.paidHours).replace(',','.'));
     if(!Number.isFinite(h)||h<0||h>24){notice('Enter hours between 0 and 24, like 3 or 2.5.','error');return;}
     extra.paidMinutes=Math.round(h*60);
   }
-  try { await updateDoc(doc(db,'sessions',id),{status,reviewedAt:serverTimestamp(),reviewedBy:state.user.uid,reviewNote:reason?.trim()||'',...extra}); await loadWorkspace(); notice(status==='approved'?'Session approved.':'Session sent back for correction.','success'); }
+  if (state.preview) { Object.assign(s,{status,reviewedAt:new Date(),reviewNote:v.reviewNote,...extra});await recordAudit({action:status==='approved'?'session.approved':'session.rejected',entityType:'class session',entityId:id,subjectUid:s.teacherId,subjectName:s.teacherName,summary:`${status==='approved'?'Approved':'Returned'} class session. ${v.reviewNote}`,details:{paidMinutes:extra.paidMinutes??paidMinutes(s),sessionType:s.sessionType}});renderAdmin(); notice(status==='approved'?'Session approved with note (demo).':'Session sent back for correction (demo).','success'); return; }
+  try { await auditedUpdate('sessions',id,{status,reviewedAt:serverTimestamp(),reviewedBy:state.user.uid,reviewNote:v.reviewNote,...extra},{action:status==='approved'?'session.approved':'session.rejected',entityType:'class session',entityId:id,subjectUid:s.teacherId,subjectName:s.teacherName,summary:`${status==='approved'?'Approved':'Returned'} class session. ${v.reviewNote}`,details:{paidMinutes:extra.paidMinutes??paidMinutes(s),sessionType:s.sessionType}});await loadWorkspace(); notice(status==='approved'?'Session approved with note.':'Session sent back for correction.','success'); }
   catch(e){notice(friendlyError(e),'error')}
 }
 async function saveSettings(event) {
   event.preventDefault(); if(state.profile.role!=='admin')return;
   const data=Object.fromEntries(new FormData(event.currentTarget));
-  try{await setDoc(doc(db,'settings','centre'),{centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150,updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});state.settings={...state.settings,centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150};renderWorkspace();notice('Centre settings saved.','success')}
+  const levels=[...new Map(String(data.classLevels||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean).map(x=>[x.toLowerCase(),x.slice(0,40)])).values()].slice(0,25);
+  if(!levels.length){notice('Add at least one class name.','error');return;}
+  if(state.preview){const oldRate=state.settings.defaultRate;state.settings={...state.settings,centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150,classLevels:levels};await recordAudit({action:'centre.settings_updated',entityType:'centre settings',entityId:'centre',summary:`Updated centre settings. Default hourly rate ${money(oldRate||150)} → ${money(state.settings.defaultRate)}.`,details:{oldDefaultRate:oldRate||150,newDefaultRate:state.settings.defaultRate,classLevels:levels}});renderWorkspace();notice('Centre details and class names saved in this preview.','success');return;}
+  try{const oldRate=state.settings.defaultRate;await auditedSet('settings','centre',{centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150,classLevels:levels,updatedAt:serverTimestamp(),updatedBy:state.user.uid},{action:'centre.settings_updated',entityType:'centre settings',entityId:'centre',summary:`Updated centre settings. Default hourly rate ${money(oldRate||150)} → ${money(Number(data.defaultRate)||150)}.`,details:{oldDefaultRate:oldRate||150,newDefaultRate:Number(data.defaultRate)||150,classLevels:levels}});state.settings={...state.settings,centreName:data.centreName.trim(),centreAddress:data.centreAddress.trim(),centrePhone:data.centrePhone.trim(),centreEmail:data.centreEmail.trim(),defaultRate:Number(data.defaultRate)||150,classLevels:levels};renderWorkspace();notice('Centre settings saved.','success')}
   catch(e){notice(friendlyError(e),'error')}
 }
 function updateEstimate(card) {
@@ -686,6 +790,7 @@ function updateEstimate(card) {
 async function savePayrollDrafts() {
   if(state.sessions.some(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month)){notice('Review all submitted sessions for this month first.','error');return;}
   const teachers=state.users.filter(u=>u.active&&u.role==='teacher');
+  if(state.preview){for(const t of teachers){const card=$(`.adjust-card[data-teacher="${CSS.escape(t.uid)}"]`);const adjustments=card?Object.fromEntries($$('[data-adjust]',card).map(input=>[input.dataset.adjust,Number(input.value)||0])):adjustmentFor(t.uid);const value=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustments});const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);if(saved?.status==='approved')continue;const row={...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false};if(saved)Object.assign(saved,row);else state.payroll.push({id:`${state.month}_${t.uid}`,...row});}renderAdmin();notice('Payroll drafts saved in this preview.','success');return;}
   try {
     for(const t of teachers){
       const card=$(`.adjust-card[data-teacher="${CSS.escape(t.uid)}"]`);
@@ -693,7 +798,7 @@ async function savePayrollDrafts() {
       const value=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustments});
       const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);
       if(saved?.status==='approved')continue;
-      await setDoc(doc(db,'payroll',`${state.month}_${t.uid}`),{...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false,calculatedAt:serverTimestamp(),calculatedBy:state.user.uid},{merge:true});
+      await auditedSet('payroll',`${state.month}_${t.uid}`,{...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false,calculatedAt:serverTimestamp(),calculatedBy:state.user.uid},{action:'payroll.draft_saved',entityType:'payroll',entityId:`${state.month}_${t.uid}`,subjectUid:t.uid,subjectName:t.name,summary:`Saved a ${state.month} payroll draft of ${money(value.netSalary)}.`,details:{month:state.month,netSalary:value.netSalary,rate:t.rate||150}});
     }
     await loadWorkspace();notice('Payroll drafts saved. Review each amount before approval.','success');
   }catch(e){notice(friendlyError(e),'error')}
@@ -701,10 +806,15 @@ async function savePayrollDrafts() {
 async function approvePayrolls() {
   if(state.profile.role!=='admin')return;
   if(state.sessions.some(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month)){notice('Review all submitted sessions for this month first.','error');return;}
-  if(!confirm(`Approve salary figures for ${state.month}? Approved figures will be locked.`))return;
   const docs=state.payroll.filter(p=>p.month===state.month&&p.status==='draft');
   if(!docs.length){notice('Save payroll drafts first.');return;}
-  try{for(const p of docs)await updateDoc(doc(db,'payroll',p.id),{status:'approved',approvedAt:serverTimestamp(),approvedBy:state.user.uid});await loadWorkspace();notice('Monthly salaries approved and locked.','success')}
+  const reviewRows=docs.map(p=>{const teacher=userById(p.teacherId);const warnings=[];if(!Number(teacher?.rate))warnings.push('Using the default ₹150 hourly rate');if(!Number(p.regularHours||0)&&!Number(p.extraHours||0))warnings.push('No approved hours');const long=state.sessions.some(s=>s.teacherId===p.teacherId&&istMonth(s.startedAt)===state.month&&sessionMinutesSafe(s)>720);if(long)warnings.push('Contains a session over 12 hours');return `<div class="payroll-review-row"><span><b>${esc(p.teacherName)}</b><small>${Number(p.regularHours||0).toFixed(2)} regular h · ${Number(p.extraHours||0).toFixed(2)} extra h${warnings.length?`<br><em>${esc(warnings.join(' · '))}</em>`:''}</small></span><strong>${money(p.netSalary)}</strong></div>`;}).join('');
+  const total=docs.reduce((sum,p)=>sum+Number(p.netSalary||0),0);
+  const review=formDialog({eyebrow:'FINAL PAYROLL REVIEW',title:`Review ${state.month} payroll`,intro:'Check each teacher’s net amount and any flags before locking this month. Your note appears on each payslip.',content:`<div class="payroll-review-list">${reviewRows}<div class="payroll-review-total"><span>Total net payroll · ${docs.length} teachers</span><strong>${money(total)}</strong></div></div>`,fields:[{name:'approvalNote',label:'Approval note for teachers',type:'textarea',required:true,placeholder:'e.g. Monthly salary approved after review'}],submit:'Approve and lock payroll'});
+  const v=await review;
+  if(!v?.approvalNote)return;
+  if(state.preview){docs.forEach(p=>{p.status='approved';p.approvalNote=v.approvalNote;state.auditLogs.unshift({id:`demo-pay-${Date.now()}-${p.id}`,action:'payroll.approved',entityType:'payroll',entityId:p.id,actorUid:state.user.uid,actorName:state.profile.name,actorRole:state.profile.role,subjectUid:p.teacherId,subjectName:p.teacherName,summary:`Approved ${p.month} payroll. ${v.approvalNote}`,details:{month:p.month,netSalary:p.netSalary},createdAt:new Date()});});renderAdmin();notice('Payroll approved with note (demo).','success');return;}
+  try{for(let i=0;i<docs.length;i+=200){const part=docs.slice(i,i+200);await commitBatch(batch=>part.forEach(p=>{batch.update(doc(db,'payroll',p.id),{status:'approved',approvalNote:v.approvalNote,approvedAt:serverTimestamp(),approvedBy:state.user.uid});addAuditToBatch(batch,{action:'payroll.approved',entityType:'payroll',entityId:p.id,subjectUid:p.teacherId,subjectName:p.teacherName,summary:`Approved ${p.month} payroll. ${v.approvalNote}`,details:{month:p.month,netSalary:p.netSalary}});}));}await loadWorkspace();notice('Monthly salaries approved with note and locked.','success')}
   catch(e){notice(friendlyError(e),'error')}
 }
 function payTeacher(uid) {
@@ -719,7 +829,7 @@ function payTeacher(uid) {
 async function markPaid(uid) {
   const p=state.payroll.find(x=>x.month===state.month&&x.teacherId===uid&&x.status==='approved'); if(!p)return;
   const utr=prompt('Enter the UPI transaction reference (optional):',''); if(utr===null)return;
-  try{await updateDoc(doc(db,'payroll',p.id),{paid:true,paidAt:serverTimestamp(),markedPaidBy:state.user.uid,utr:utr.trim()});await loadWorkspace();notice('Payment marked as completed.','success')}
+  try{await auditedUpdate('payroll',p.id,{paid:true,paidAt:serverTimestamp(),markedPaidBy:state.user.uid,utr:utr.trim()},{action:'payroll.marked_paid',entityType:'payroll',entityId:p.id,subjectUid:uid,subjectName:p.teacherName,summary:`Marked ${p.month} payment of ${money(p.netSalary)} paid.`,details:{month:p.month,amount:p.netSalary}});await loadWorkspace();notice('Payment marked as completed.','success')}
   catch(e){notice(friendlyError(e),'error')}
 }
 
@@ -735,10 +845,10 @@ function buildSlip(teacher, payroll, sessions = state.sessions) {
   const other = (payroll.extraClassEarnings||0) + (payroll.otherEarnings||0);
   const line = (label, value) => `<div class="slip-line"><span>${label}</span><b>${money(value)}</b></div>`;
   const meta = (label, value) => `<div><small>${label}</small><b>${esc(value)}</b></div>`;
-  return `<article class="salary-slip"><header><div class="slip-brand">${esc(l1)}<br><b>${esc(l2)}</b></div><div class="slip-centre">${esc(c.address)}<br><span>☎ ${esc(c.phone)} &nbsp;|&nbsp; ✉ ${esc(c.email)}</span></div></header><div class="slip-title"><div><h1>SALARY SLIP</h1><span>For the Month of: ${esc(payroll.period||payPeriod(payroll.month))}</span></div>${safePhoto(teacher)?`<img class="slip-photo" src="${esc(safePhoto(teacher))}" alt="">`:''}</div>
+  return `<article class="salary-slip"><header><div class="slip-brand">${esc(l1)}<br><b>${esc(l2)}</b></div><div class="slip-centre">${esc(c.address)}<br><span>☎ ${esc(c.phone)} &nbsp;|&nbsp; ✉ ${esc(c.email)}</span></div></header><div class="slip-title"><div><h1>SALARY SLIP</h1><span>For the Month of: ${esc(payroll.period||payPeriod(payroll.month))}</span></div></div>
   <div class="slip-meta">${meta('EMPLOYEE NAME',teacher.name||payroll.teacherName)}${meta('DATE OF JOINING',dmy(teacher.joinDate))}${meta('EMPLOYEE ID',teacher.employeeId||payroll.employeeId||'—')}${meta('TOTAL WORKING HRS',Number(payroll.regularHours||0).toFixed(2))}${meta('DEPARTMENT',teacher.department||payroll.department||'—')}${meta('PRESENT DAYS',days)}${meta('DESIGNATION',teacher.designation||payroll.designation||'Teacher')}${meta('PAYMENT DATE',dmy(paymentDateIso(payroll)))}${meta('PAY SCALE / HR',money(payroll.rate||teacher.rate))}</div>
   <div class="slip-columns"><section><h3>EARNINGS</h3>${line('Basic Salary',payroll.basicSalary)}${line('Performance Incentive',payroll.incentive)}${line('Other Earnings'+((payroll.extraHours||0)?` (incl. ${Number(payroll.extraHours).toFixed(2)} h extra classes)`:''),other)}<div class="slip-total"><span>TOTAL EARNINGS</span><b>${money(payroll.totalEarnings)}</b></div></section><section><h3>DEDUCTIONS</h3>${line('Leave Without Pay',payroll.leaveWithoutPay)}${line('Other Deductions',payroll.otherDeductions)}<div class="slip-total"><span>TOTAL DEDUCTIONS</span><b>${money(payroll.totalDeductions)}</b></div></section></div>
-  <div class="net-salary"><span>NET SALARY</span><strong>${money(payroll.netSalary)}</strong></div><p class="words"><b>Net Salary in Words:</b> ${esc(rupeesInWords(payroll.netSalary).replace(/ Rupees Only$/,'').replace(/(Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety) (One|Two|Three|Four|Five|Six|Seven|Eight|Nine)/g,'$1-$2'))} only</p>
+  <div class="net-salary"><span>NET SALARY</span><strong>${money(payroll.netSalary)}</strong></div><p class="words"><b>Net Salary in Words:</b> ${esc(rupeesInWords(payroll.netSalary).replace(/ Rupees Only$/,'').replace(/(Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety) (One|Two|Three|Four|Five|Six|Seven|Eight|Nine)/g,'$1-$2'))} only</p>${payroll.approvalNote?`<p class="words"><b>Admin approval note:</b> ${esc(payroll.approvalNote)}</p>`:''}
   <div class="slip-columns"><section><h3>DETAILED SUMMARY</h3>${line('Gross Salary',payroll.totalEarnings)}${line('Total Deductions',payroll.totalDeductions)}${line('Net Salary',payroll.netSalary)}</section><section></section></div>
   <footer><span>Employee Signature ____________________</span><span>Date ____________</span><span>Authorised Signature ____________________</span></footer><p class="slip-generated">This is a computer generated payslip.</p></article>`;
 }
@@ -755,7 +865,7 @@ function printSlip(uid, selected) {
 
 async function stampBackup() {
   if (state.preview || state.profile?.role !== 'admin') return;
-  try { await setDoc(doc(db,'settings','centre'),{ lastBackupAt:serverTimestamp() },{ merge:true }); state.settings.lastBackupAt = new Date(); } catch {}
+  try { await commitBatch(batch=>{batch.set(doc(db,'settings','centre'),{lastBackupAt:serverTimestamp()},{merge:true});addAuditToBatch(batch,{action:'backup.downloaded',entityType:'monthly backup',entityId:state.month,summary:`Downloaded a monthly payroll and session backup for ${state.month}.`,details:{month:state.month}});}); state.settings.lastBackupAt = new Date(); const banner=$('.backup-reminder'); if(banner){banner.classList.remove('amber-reminder');banner.classList.add('backup-current');$('.reminder-icon',banner).textContent='✓';$('b',banner).textContent='Backup downloaded today';$('p',banner).textContent='Keep the downloaded payroll and session records somewhere safe.';} } catch(error){notice(`Backup downloaded, but the download was not added to the activity history. ${friendlyError(error)}`,'error');}
 }
 function exportWorkbook(month) {
   const teachers=state.users.filter(u=>u.active&&u.role==='teacher');
@@ -765,26 +875,29 @@ function exportWorkbook(month) {
     const p=saved||{...calculatePayroll({sessions:state.sessions,rate:t.rate||150,month,...adjustmentFor(t.uid)}),period:payPeriod(month),month};
     return {teacher:t,payroll:{...p,period:p.period||payPeriod(month),month},paymentDate:paymentDateIso({...p,month})};
   });
-  const sessRows=[['Teacher','Date','Type','Started','Ended','Hours','Status','Note','Closed by admin']];
-  for(const x of state.sessions.filter(q=>istMonth(q.startedAt)===month))sessRows.push([x.teacherName,dateLabel(x.startedAt,{year:'numeric'}),x.sessionType==='extra'?'Extra class':'Regular',timeLabel(x.startedAt),timeLabel(x.endedAt),Number((sessionMinutesSafe(x)/60).toFixed(2)),statusLabel(x.status),x.note||'',x.closedByAdmin?'Yes':'']);
+  const sessRows=[['Teacher','Date','Type','Class','Started','Ended','Hours','Status','Class note','Approval note','Closed by admin']];
+  for(const x of state.sessions.filter(q=>istMonth(q.startedAt)===month))sessRows.push([x.teacherName,dateLabel(x.startedAt,{year:'numeric'}),x.sessionType==='extra'?'Extra class':'Regular',x.classLevel||'',timeLabel(x.startedAt),timeLabel(x.endedAt),Number((sessionMinutesSafe(x)/60).toFixed(2)),statusLabel(x.status),x.note||'',x.reviewNote||'',x.closedByAdmin?'Yes':'']);
+  const historyRows=[['Date and time','Actor','Role','Action','Affected staff','Record type','Summary']];
+  for(const x of (state.auditLogs||[]).filter(q=>istMonth(q.createdAt)===month))historyRows.push([dateLabel(x.createdAt,{year:'numeric'}),x.actorName||'',x.actorRole||'',auditActionLabel(x.action),x.subjectName||'',x.entityType||'',x.summary||'']);
   const built=buildPayrollSheets({rows,month,centre:centreInfo()});
   const toSheet=sh=>{const ws={};let maxR=1,maxC=0;for(const [addr,cell] of Object.entries(sh.cells)){ws[addr]=cell;const d=XLSX.utils.decode_cell(addr);maxR=Math.max(maxR,d.r);maxC=Math.max(maxC,d.c);}ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:maxR,c:maxC}});ws['!cols']=sh.cols.map(w=>({wch:w}));if(sh.merges?.length)ws['!merges']=sh.merges.map(m=>XLSX.utils.decode_range(m));return ws;};
   if(!window.XLSX){
     const header=Object.keys(built.sheet1.cells).filter(a=>/^[A-Z]1$/.test(a)).map(a=>built.sheet1.cells[a].v);
     const data=[header];rows.forEach((_,i)=>data.push(header.map((_,c)=>{const cell=built.sheet1.cells[String.fromCharCode(65+c)+(i+2)];return cell?.z?.includes('yy')?dmy(new Date(Math.round((cell.v-25569)*86400000)).toISOString().slice(0,10)):cell?.v??''})));
     const csv=r=>r.map(row=>row.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
-    const blob=new Blob(['﻿'+csv(data)+'\r\n\r\n'+csv(sessRows)],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`TuitionOS-Payroll-${month}.csv`;a.click();
+    const blob=new Blob(['﻿PAYROLL\r\n'+csv(data)+'\r\n\r\nSESSIONS\r\n'+csv(sessRows)+'\r\n\r\nACTIVITY HISTORY\r\n'+csv(historyRows)],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`Integrity-Centre-Payroll-${month}.csv`;a.click();
     notice('Excel could not load (no internet), so a CSV backup was downloaded. It opens in Excel too.','success');stampBackup();return;
   }
   const wb=XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb,toSheet(built.sheet1),'Sheet1');
   for(const slip of built.slips)XLSX.utils.book_append_sheet(wb,toSheet(slip),slip.name);
-  const sessSheet=XLSX.utils.aoa_to_sheet(sessRows);sessSheet['!cols']=[{wch:26},{wch:14},{wch:13},{wch:10},{wch:10},{wch:8},{wch:17},{wch:28},{wch:14}];XLSX.utils.book_append_sheet(wb,sessSheet,'All sessions');
-  XLSX.writeFile(wb,`TuitionOS-Payroll-${month}.xlsx`); notice('Excel workbook downloaded (same layout as your salary-slip file).','success'); stampBackup();
+  const sessSheet=XLSX.utils.aoa_to_sheet(sessRows);sessSheet['!cols']=[{wch:26},{wch:14},{wch:13},{wch:14},{wch:10},{wch:10},{wch:8},{wch:17},{wch:28},{wch:36},{wch:14}];XLSX.utils.book_append_sheet(wb,sessSheet,'All sessions');
+  const historySheet=XLSX.utils.aoa_to_sheet(historyRows);historySheet['!cols']=[{wch:22},{wch:24},{wch:14},{wch:28},{wch:24},{wch:20},{wch:72}];XLSX.utils.book_append_sheet(wb,historySheet,'Activity history');
+  XLSX.writeFile(wb,`Integrity-Centre-Payroll-${month}.xlsx`); notice('Excel workbook downloaded with salary slips, sessions and activity history.','success'); stampBackup();
 }
 
 function renderDemoLogin() {
-  $('#app').innerHTML=`<main class="login-shell"><aside class="login-art"><div class="brand"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></div><div class="art-copy"><span class="eyebrow">DEMO PREVIEW</span><h1>Good work,<br>beautifully organised.</h1><p>Explore the teacher and admin experience with sample records.</p></div><div class="art-foot">Sample data stays in this browser.</div></aside><section class="login-main"><div class="login-top"><span class="brand compact"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Center<small>For Teachers</small></span></span><button id="backConnect" class="text-button">Back</button></div><div class="auth-card"><div class="eyebrow">INTERACTIVE PREVIEW</div><h2>Choose a demo view</h2><p class="muted">No account is needed. This preview does not save real staff records.</p><button id="demoAdmin" class="primary full-width">Open admin workspace →</button><button id="demoTeacher" class="secondary full-width">Open teacher workspace</button><p class="tiny muted center">Demo data is for preview only, not connected to Firebase.</p></div></section></main>`;
+  $('#app').innerHTML=`<main class="login-shell"><aside class="login-art"><div class="brand"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></div><div class="art-copy"><span class="eyebrow">DEMO PREVIEW</span><h1>Good work,<br>beautifully organised.</h1><p>Explore the teacher and admin experience with sample records.</p></div><div class="art-foot">Sample data stays in this browser.</div></aside><section class="login-main"><div class="login-top"><span class="brand compact"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></span><button id="backConnect" class="text-button">Back</button></div><div class="auth-card"><div class="eyebrow">INTERACTIVE PREVIEW</div><h2>Choose a demo view</h2><p class="muted">No account is needed. This preview does not save real staff records.</p><button id="demoAdmin" class="primary full-width">Open admin workspace →</button><button id="demoTeacher" class="secondary full-width">Open teacher workspace</button><p class="tiny muted center">Demo data is for preview only, not connected to Firebase.</p></div></section></main>`;
   $('#backConnect').onclick=renderConnect;
   $('#demoAdmin').onclick=()=>{setupDemo('admin');renderAdmin();};
   $('#demoTeacher').onclick=()=>{setupDemo('teacher');renderTeacher();};
@@ -793,12 +906,12 @@ function setupDemo(role) {
   state.preview=true;state.tab=role==='admin'?'Overview':'My hours';state.month=currentMonth();
   state.profile={uid:'demo-'+role,name:role==='admin'?'Centre Admin':'Pallavi P. Muley',email:`${role}@demo.tuitionos`,role,active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics'};
   state.user={uid:state.profile.uid};state.settings={centreName:CENTRE_DEFAULT.name,defaultRate:150};
-  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Pallavi P. Muley',sessionType:type,status,note:type==='extra'?'Extra revision class':'Grade 8 Mathematics',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
+  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Pallavi P. Muley',sessionType:type,classLevel:type==='regular'?'8th class':'',status,note:type==='extra'?'Extra revision class':'Mathematics',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
   state.sessions=[mk('s1',1,3,'regular'),mk('s2',2,2.5,'regular'),mk('s3',3,1.5,'extra'),mk('s4',4,3,'regular'),mk('s5',0,2,'extra','pending')];
   state.users=[{uid:'demo-teacher',name:'Pallavi P. Muley',email:'pallavi@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Nikhil S. Yadav',email:'nikhil@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
   state.privateTeachers=[{uid:'demo-teacher',upiId:'pallavi@upi'},{uid:'demo-teacher-2',upiId:'nikhil@upi'}];
-  state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Nikhil S. Yadav',sessionId:'live-demo',sessionType:'regular',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
-  state.corrections=[];state.payroll=[];
+  state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Nikhil S. Yadav',sessionId:'live-demo',sessionType:'regular',classLevel:'10th class',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
+  state.corrections=[];state.payroll=[];state.auditLogs=[];
 }
 
 if (!isFirebaseConfigured) renderConnect();
@@ -812,16 +925,15 @@ else onAuthStateChanged(auth, async user => {
 
 // Local preview reuses the same role views with safe sample records. Firebase remains disconnected.
 function bindDemoControls(){
-  $$('.approve-session').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.id);if(s)s.status='approved';renderAdmin()});
-  $$('.reject-session').forEach(b=>b.onclick=()=>{const s=state.sessions.find(x=>x.id===b.dataset.id);if(s)s.status='rejected';renderAdmin()});
+  $$('.approve-session').forEach(b=>b.onclick=()=>reviewSession(b.dataset.id,'approved'));
+  $$('.reject-session').forEach(b=>b.onclick=()=>reviewSession(b.dataset.id,'rejected'));
   if($('#exportExcel'))$('#exportExcel').onclick=()=>notice('Excel export is available after Firebase is connected.');
-  if($('#preparePayroll'))$('#preparePayroll').onclick=()=>notice('Payroll drafts are saved in the connected Firebase app.');
-  if($('#approvePayroll'))$('#approvePayroll').onclick=()=>notice('Payroll approval is available in the connected app.');
+  if($('#backupNow'))$('#backupNow').onclick=()=>notice('Download backups after connecting your centre to Firebase.');
   $$('.approve-user').forEach(b=>b.onclick=()=>notice('Account approval is available in the connected app.'));
   $$('[data-jumpto]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.jumpto;renderAdmin()});
 }
 function bindDemoTeacherControls(){
-  if($('#startClass'))$('#startClass').onclick=()=>{state.live={id:'demo-live',teacherId:state.user.uid,teacherName:state.profile.name,sessionId:'demo-live',sessionType:$('#sessionType').value,note:$('#sessionNote').value,startedAt:new Date()};renderTeacher();};
-  if($('#endClass'))$('#endClass').onclick=()=>{const s=state.live;state.sessions.unshift({id:`demo-${Date.now()}`,teacherId:state.user.uid,teacherName:state.profile.name,sessionType:s.sessionType,note:s.note,startedAt:s.startedAt,endedAt:new Date(),status:'pending'});state.live=null;renderTeacher();notice('Demo session submitted and locked.','success')};
+  if($('#startClass'))$('#startClass').onclick=()=>{const sessionType=$('#sessionType').value,classLevel=sessionType==='regular'?$('#classLevel').value:'',note=$('#sessionNote').value.trim();if(sessionType==='regular'&&!classLevel){notice('Choose the class before starting the timer.','error');return;}if(sessionType==='extra'&&note.length<3){notice('Add a short note for the extra class first.','error');return;}state.live={id:'demo-live',teacherId:state.user.uid,teacherName:state.profile.name,sessionId:'demo-live',sessionType,classLevel,note,startedAt:new Date()};void recordAudit({action:'session.started',entityType:'class session',entityId:'demo-live',summary:`Started a ${sessionType==='extra'?'noted extra':'regular'} class timer${classLevel?` for ${classLevel}`:''}.`});renderTeacher();};
+  if($('#endClass'))$('#endClass').onclick=()=>{const s=state.live,id=`demo-${Date.now()}`;state.sessions.unshift({id,teacherId:state.user.uid,teacherName:state.profile.name,sessionType:s.sessionType,classLevel:s.classLevel||'',note:s.note,startedAt:s.startedAt,endedAt:new Date(),status:'pending'});void recordAudit({action:'session.submitted',entityType:'class session',entityId:id,summary:`Submitted a ${s.sessionType==='extra'?'extra':'regular'} class for review.`});state.live=null;renderTeacher();notice('Demo session submitted and locked.','success')};
 }
 
