@@ -37,7 +37,7 @@ import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money,
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const state = { user: null, profile: null, users: [], privateTeachers: [], sessions: [], live: null, corrections: [], payroll: [], auditLogs: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
+const state = { user: null, profile: null, users: [], privateTeachers: [], teacherRates: [], sessions: [], live: null, corrections: [], payroll: [], auditLogs: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
 const TERMS_VERSION = '2026-12-recordkeeping-v1';
 
 function notice(message, type = 'info') {
@@ -52,6 +52,22 @@ function auditPayload(event) {
   return {action:String(event.action||'record.updated'),entityType:String(event.entityType||'record'),entityId:String(event.entityId||'').slice(0,160),actorUid:state.user?.uid||'',actorName:String(state.profile?.name||'').slice(0,100),actorRole:String(state.profile?.role||''),subjectUid,subjectName:String(subject||'').slice(0,100),summary:String(event.summary||'').slice(0,240),details:event.details&&typeof event.details==='object'?event.details:{},createdAt:serverTimestamp()};
 }
 function addAuditToBatch(batch,event) { batch.set(doc(collection(db,'auditLogs')),auditPayload(event)); }
+function appendTeacherRate(batch, teacher, rate, effectiveFrom) {
+  const row={teacherId:teacher.uid,teacherName:teacher.name,rate:Math.round(Number(rate)),effectiveFrom,createdBy:state.user.uid,createdAt:serverTimestamp()};
+  batch.set(doc(collection(db,'teacherRates')),row);
+  return row;
+}
+function teacherRateRows(teacher, oldRate, newRate, effectiveFrom) {
+  const history=state.teacherRates.filter(r=>r.teacherId===teacher.uid);
+  const rows=[];
+  if(!history.length){
+    const firstSession=state.sessions.filter(s=>s.teacherId===teacher.uid).map(s=>istDay(s.startedAt)).filter(Boolean).sort()[0];
+    const baseline=firstSession||todayInIndia();
+    if(baseline<effectiveFrom)rows.push({teacherId:teacher.uid,teacherName:teacher.name,rate:Math.round(Number(oldRate)||150),effectiveFrom:baseline});
+  }
+  rows.push({teacherId:teacher.uid,teacherName:teacher.name,rate:Math.round(Number(newRate)),effectiveFrom});
+  return rows;
+}
 async function recordAudit(event) {
   if(state.preview){state.auditLogs.unshift({id:`demo-audit-${Date.now()}-${Math.random()}`,...event,actorUid:state.user?.uid,actorName:state.profile?.name,actorRole:state.profile?.role,subjectUid:event.subjectUid||state.user?.uid,subjectName:event.subjectName||state.profile?.name,createdAt:new Date()});return;}
   await setDoc(doc(collection(db,'auditLogs')),auditPayload(event));
@@ -81,6 +97,7 @@ function todaySessions() { const day = istDay(new Date()); return state.sessions
 
 
 const istInputValue = date => new Date(date.getTime() + 330*60000).toISOString().slice(0,16);
+const todayInIndia = () => istDay(new Date());
 const DAY_NAMES = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const DEFAULT_CLASS_LEVELS = Array.from({length:12},(_,i)=>`${i+1}${i===0?'st':i===1?'nd':i===2?'rd':'th'} class`);
 const classLevels = () => Array.isArray(state.settings.classLevels) && state.settings.classLevels.length ? state.settings.classLevels : DEFAULT_CLASS_LEVELS;
@@ -114,6 +131,7 @@ function formDialog({ eyebrow = '', title, intro = '', content = '', fields, sub
 }
 const teacherFields = (t = {}, privateRow = {}, includeActive = false) => [
   { name:'rate', label:'Hourly rate (₹)', type:'number', value:t.rate ?? state.settings.defaultRate ?? 150, min:1, step:1, required:true },
+  { name:'rateEffectiveFrom', label:'Rate effective from', type:'date', value:todayInIndia(), required:true, hint:'This rate applies to approved classes on or after this date.' },
   { name:'defaultHours', label:'Usual class hours per day', type:'number', value:t.defaultHours ?? 3, min:0.5, step:0.5, required:true },
   { name:'shiftStart', label:'Usual class start time', type:'time', value:t.shiftStart || '09:00', required:true },
   { name:'workDays', label:'Usual teaching days', type:'days', value:t.workDays || [1,2,3,4,5,6] },
@@ -148,7 +166,7 @@ function renderAboutTerms() {
   return `<div class="page-head"><div><div class="eyebrow">CENTRE INFORMATION</div><h1>About &amp; Terms</h1><p class="muted">How Integrity Centre of Learning for Teachers records class time and pay actions.</p></div></div><section class="panel terms-panel"><div class="eyebrow">RECORDKEEPING ACKNOWLEDGMENT</div><h2>Class time, approvals and payroll</h2><p class="muted">These app rules reflect the appointment-letter requirements for attendance, approved extra work, recorded or verified teaching hours, confidentiality and student safety.</p>${termsClausesHtml()}<div class="terms-status"><span class="status ${accepted?'approved':'pending'}">${accepted?'Acknowledged':'Acknowledgment required'}</span>${accepted&&state.profile.termsAcceptedAt?`<small>Version ${esc(TERMS_VERSION)} · ${dateLabel(state.profile.termsAcceptedAt,{year:'numeric'})}</small>`:''}</div><button id="reviewTerms" class="secondary">Review and acknowledge</button></section><section class="panel"><div class="eyebrow">ABOUT THE ACTIVITY HISTORY</div><h2>Traceable record of changes</h2><p>History entries show the actor, action, related teacher or record, and time. The app does not provide buttons to edit or delete history entries. Teachers can view their activity and changes that affect their records; admins can review the centre history.</p><p class="small">Keep signed appointment letters and exported monthly records with your centre files. The activity history supports traceability; it is not a guarantee against disputes and does not replace applicable recordkeeping requirements.</p></section>`;
 }
 function auditActionLabel(action) {
-  return ({'auth.sign_in':'Signed in','auth.sign_out':'Signed out','security.password_reset_requested':'Requested a password reset','terms.acknowledged':'Acknowledged app terms','session.started':'Started a class timer','session.submitted':'Submitted class time','session.approved':'Approved a class session','session.rejected':'Returned a class session for correction','correction.requested':'Requested a record correction','correction.reviewed':'Reviewed a correction request','teacher.access_approved':'Approved teacher access','teacher.access_rejected':'Declined teacher access','teacher.access_reopened':'Reopened teacher access request','teacher.access_removed':'Removed teacher profile','teacher.profile_updated':'Updated teacher settings','teacher.access_disabled':'Disabled teacher access','payroll.draft_saved':'Saved a payroll draft','payroll.approved':'Approved monthly payroll','payroll.marked_paid':'Marked a payment paid','centre.settings_updated':'Updated centre settings','payroll.exported':'Downloaded a monthly payroll record','backup.downloaded':'Downloaded monthly backup','timer.closed_by_admin':'Closed a teacher class timer'})[action]||String(action||'Activity').replace(/[._]/g,' ');
+  return ({'auth.sign_in':'Signed in','auth.sign_out':'Signed out','security.password_reset_requested':'Requested a password reset','terms.acknowledged':'Acknowledged app terms','session.started':'Started a class timer','session.submitted':'Submitted class time','session.approved':'Approved a class session','session.rejected':'Returned a class session for correction','correction.requested':'Requested a record correction','correction.reviewed':'Reviewed a correction request','teacher.access_approved':'Approved teacher access','teacher.access_rejected':'Declined teacher access','teacher.access_reopened':'Reopened teacher access request','teacher.access_removed':'Removed teacher profile','teacher.profile_updated':'Updated teacher settings','teacher.access_disabled':'Disabled teacher access','teacher.rate_set':'Set an hourly rate','teacher.rate_updated':'Changed an hourly rate','payroll.draft_saved':'Saved a payroll draft','payroll.approved':'Approved monthly payroll','payroll.marked_paid':'Marked a payment paid','centre.settings_updated':'Updated centre settings','payroll.exported':'Downloaded a monthly payroll record','backup.downloaded':'Downloaded monthly backup','timer.closed_by_admin':'Closed a teacher class timer'})[action]||String(action||'Activity').replace(/[._]/g,' ');
 }
 function renderHistory() {
   const items=state.auditLogs||[];
@@ -238,33 +256,37 @@ async function loadWorkspaceOnce() {
   if (!state.profile.active || state.profile.role === 'pending') { renderPending(); return; }
   if(state.profile.termsVersion!==TERMS_VERSION && !(await acknowledgeTerms(true)))return;
   if (state.profile.role === 'teacher') {
-    const [active,sessions,pays,reqs,config,actorLogs,subjectLogs] = await Promise.all([
+    const [active,sessions,pays,reqs,config,actorLogs,subjectLogs,rates] = await Promise.all([
       getDoc(doc(db,'activeSessions',state.user.uid)),
       getDocs(query(collection(db,'sessions'),where('teacherId','==',state.user.uid))),
       getDocs(query(collection(db,'payroll'),where('teacherId','==',state.user.uid))),
       getDocs(query(collection(db,'correctionRequests'),where('teacherId','==',state.user.uid))),
       getDoc(doc(db,'settings','centre')),
       getDocs(query(collection(db,'auditLogs'),where('actorUid','==',state.user.uid),limit(250))),
-      getDocs(query(collection(db,'auditLogs'),where('subjectUid','==',state.user.uid),limit(250)))
+      getDocs(query(collection(db,'auditLogs'),where('subjectUid','==',state.user.uid),limit(250))),
+      getDocs(query(collection(db,'teacherRates'),where('teacherId','==',state.user.uid)))
     ]);
     state.live = active.exists() ? { id: active.data().sessionId, ...active.data() } : null;
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.startedAt)-getTime(a.startedAt));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>String(b.month).localeCompare(a.month));
+    state.teacherRates = rates.docs.map(d => ({ id:d.id, ...d.data() }));
     state.corrections = reqs.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.createdAt)-getTime(a.createdAt));
     state.settings=config.exists()?config.data():{centreName:CENTRE_DEFAULT.name,defaultRate:150};
     state.auditLogs=[...new Map([...actorLogs.docs,...subjectLogs.docs].map(d=>[d.id,{id:d.id,...d.data()}])).values()].sort((a,b)=>getTime(b.createdAt)-getTime(a.createdAt));
   } else {
-    const [users, sessions, live, corrections, pays, config, audit] = await Promise.all([
+    const [users, sessions, live, corrections, pays, config, audit, rates] = await Promise.all([
       getDocs(collection(db, 'users')), getDocs(query(collection(db, 'sessions'), orderBy('startedAt', 'desc'))),
       getDocs(collection(db, 'activeSessions')), getDocs(query(collection(db, 'correctionRequests'), orderBy('createdAt', 'desc'))),
       getDocs(query(collection(db, 'payroll'), orderBy('month', 'desc'))), getDoc(doc(db, 'settings', 'centre')),
-      getDocs(query(collection(db,'auditLogs'),orderBy('createdAt','desc'),limit(400)))
+      getDocs(query(collection(db,'auditLogs'),orderBy('createdAt','desc'),limit(400))),
+      getDocs(collection(db,'teacherRates'))
     ]);
     state.users = users.docs.map(d => ({ uid: d.id, ...d.data() }));
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() }));
     state.live = live.docs.map(d => ({ id: d.id, ...d.data() }));
     state.corrections = corrections.docs.map(d => ({ id: d.id, ...d.data() }));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() }));
+    state.teacherRates = rates.docs.map(d => ({ id:d.id, ...d.data() }));
     state.auditLogs = audit.docs.map(d=>({id:d.id,...d.data()}));
     state.settings = config.exists() ? config.data() : { centreName: CENTRE_DEFAULT.name, defaultRate: 150 };
     if (state.profile.role === 'admin') {
@@ -477,7 +499,7 @@ function renderAdmin() {
   const pendingSessions = state.sessions.filter(s => s.status === 'pending');
   const monthPayroll = state.payroll.filter(p => p.month === state.month);
   const approvedMonth = state.sessions.filter(s => s.status === 'approved' && istMonth(s.startedAt) === state.month);
-  const monthPreview = teachers.filter(t => t.active).map(t => ({ teacher:t, values:calculatePayroll({ sessions:state.sessions, rate:t.rate||150, month:state.month, ...adjustmentFor(t.uid) }) }));
+  const monthPreview = teachers.filter(t => t.active).map(t => ({ teacher:t, values:payrollValues(t,state.month,adjustmentFor(t.uid)) }));
   let content = '';
   if (state.tab === 'Overview' || state.tab === 'Dashboard') {
     const activeTimers = state.live || [];
@@ -508,25 +530,31 @@ function adjustmentFor(uid) {
   const row = state.payroll.find(p => p.month === state.month && p.teacherId === uid);
   return row ? { incentive:row.incentive||0, otherEarnings:row.otherEarnings||0, leaveWithoutPay:row.leaveWithoutPay||0, otherDeductions:row.otherDeductions||0 } : {};
 }
+function payrollValues(teacher, month=state.month, adjustments={}) {
+  return calculatePayroll({sessions:state.sessions,rate:teacher.rate||150,rateHistory:state.teacherRates.filter(r=>r.teacherId===teacher.uid),scheduledHours:teacher.defaultHours||3,shiftStart:teacher.shiftStart||'09:00',workDays:teacher.workDays||[1,2,3,4,5,6],month,...adjustments});
+}
+function payrollRateSummary(value) {
+  return (value.rateBreakdown||[]).map(r=>`${money(r.rate)}/h from ${esc(r.effectiveFrom)}`).join(' · ') || 'No approved class time';
+}
 function renderPayroll(teachers, isAdmin) {
   const activeTeachers = teachers.filter(t=>t.active);
   const rows = activeTeachers.map(t=>{
-    const values=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustmentFor(t.uid)});
+    const values=payrollValues(t,state.month,adjustmentFor(t.uid));
     const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);
-    return `<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.employeeId||t.department||'Teacher')}</small></span></span></td><td>${values.regularHours.toFixed(2)} h</td><td>${values.extraHours.toFixed(2)} h</td><td>${money(values.basicSalary+values.extraClassEarnings)}</td><td>${money(values.netSalary)}</td><td><span class="status ${esc(saved?.status||'draft')}">${statusLabel(saved?.status||'draft')}</span></td><td><div class="row-actions"><button class="table-action slip-button" data-id="${esc(t.uid)}">Payslip</button>${isAdmin&&saved?.status==='approved'?`<button class="table-action upi-button" data-id="${esc(t.uid)}">Pay UPI</button>`:''}</div></td></tr>`;
+    return `<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.employeeId||t.department||'Teacher')}</small></span></span></td><td>${values.regularHours.toFixed(2)} h<small class="table-sub">of ${values.scheduledHours.toFixed(2)} scheduled${values.lateStartHours?` · ${values.lateStartHours.toFixed(2)} late start`:''}${values.earlyFinishHours?` · ${values.earlyFinishHours.toFixed(2)} early finish`:''}${values.lateEarlyShortfallHours?` · ${values.lateEarlyShortfallHours.toFixed(2)} h short`:''}${values.overScheduleHours?` · ${values.overScheduleHours.toFixed(2)} h outside schedule excluded`:''}</small></td><td>${values.extraHours.toFixed(2)} h</td><td>${money(values.basicSalary+values.extraClassEarnings)}<small class="table-sub">${esc(payrollRateSummary(values))}</small></td><td>${money(values.netSalary)}</td><td><span class="status ${esc(saved?.status||'draft')}">${statusLabel(saved?.status||'draft')}</span></td><td><div class="row-actions"><button class="table-action slip-button" data-id="${esc(t.uid)}">Payslip</button>${isAdmin&&saved?.status==='approved'?`<button class="table-action upi-button" data-id="${esc(t.uid)}">Pay UPI</button>`:''}</div></td></tr>`;
   }).join('');
   const editableRows = activeTeachers.map(t=>{
-    const v=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustmentFor(t.uid)});
+    const v=payrollValues(t,state.month,adjustmentFor(t.uid));
     const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);
     const disabled=!isAdmin||saved?.status==='approved';
-    return `<div class="adjust-card" data-teacher="${esc(t.uid)}"><div class="adjust-head"><span><b>${esc(t.name)}</b><small>${v.regularHours.toFixed(2)} regular h · ${v.extraHours.toFixed(2)} extra h</small></span><strong>${money(v.netSalary)}</strong></div><div class="adjust-grid"><label>Performance incentive<input data-adjust="incentive" type="number" min="0" step="1" value="${v.incentive}" ${disabled?'disabled':''}></label><label>Other earnings<input data-adjust="otherEarnings" type="number" min="0" step="1" value="${v.otherEarnings}" ${disabled?'disabled':''}></label><label>Leave without pay<input data-adjust="leaveWithoutPay" type="number" min="0" step="1" value="${v.leaveWithoutPay}" ${disabled?'disabled':''}></label><label>Other deductions<input data-adjust="otherDeductions" type="number" min="0" step="1" value="${v.otherDeductions}" ${disabled?'disabled':''}></label></div><div class="adjust-foot"><span class="muted">Regular ${money(v.basicSalary)} + extra ${money(v.extraClassEarnings)} · Net ${rupeesInWords(v.netSalary)}</span>${isAdmin&&saved?.status==='approved'?`<button class="outline-button slip-button" data-id="${esc(t.uid)}">View slip</button>`:''}</div></div>`;
+    return `<div class="adjust-card" data-teacher="${esc(t.uid)}"><div class="adjust-head"><span><b>${esc(t.name)}</b><small>${v.regularHours.toFixed(2)} of ${v.scheduledHours.toFixed(2)} scheduled regular h · ${v.extraHours.toFixed(2)} approved extra h${v.lateStartHours?` · ${v.lateStartHours.toFixed(2)} late start`:''}${v.earlyFinishHours?` · ${v.earlyFinishHours.toFixed(2)} early finish`:''}${v.lateEarlyShortfallHours?` · ${v.lateEarlyShortfallHours.toFixed(2)} h short`:''}${v.overScheduleHours?` · ${v.overScheduleHours.toFixed(2)} h outside schedule excluded`:''}</small></span><strong>${money(v.netSalary)}</strong></div><div class="adjust-grid"><label>Performance incentive<input data-adjust="incentive" type="number" min="0" step="1" value="${v.incentive}" ${disabled?'disabled':''}></label><label>Other earnings<input data-adjust="otherEarnings" type="number" min="0" step="1" value="${v.otherEarnings}" ${disabled?'disabled':''}></label><label>Leave without pay<input data-adjust="leaveWithoutPay" type="number" min="0" step="1" value="${v.leaveWithoutPay}" ${disabled?'disabled':''}></label><label>Other deductions<input data-adjust="otherDeductions" type="number" min="0" step="1" value="${v.otherDeductions}" ${disabled?'disabled':''}></label></div><div class="adjust-foot"><span class="muted">Regular ${money(v.basicSalary)} + extra ${money(v.extraClassEarnings)} · ${esc(payrollRateSummary(v))} · Net ${rupeesInWords(v.netSalary)}</span>${isAdmin&&saved?.status==='approved'?`<button class="outline-button slip-button" data-id="${esc(t.uid)}">View slip</button>`:''}</div></div>`;
   }).join('');
   const pending = state.sessions.filter(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month).length;
   const approved = state.sessions.filter(s=>s.status==='approved'&&istMonth(s.startedAt)===state.month).length;
   return `<div class="page-head"><div class="payroll-heading"><span class="section-icon green payroll-brand" aria-hidden="true">₹</span><div><div class="eyebrow">PAYROLL STUDIO</div><h1>Monthly payroll</h1><p class="muted">Only approved class time is counted. Extra classes are shown separately.</p></div></div><label class="month-picker">Pay month<input id="payMonth" type="month" value="${esc(state.month)}"></label></div>
-  <div class="payroll-status-bar"><span><i class="status-dot"></i>${approved} approved sessions</span><span><i class="status-dot amber-dot"></i>${pending} waiting for review</span><span>Rate varies by teacher · INR</span></div>
+  <div class="payroll-status-bar"><span><i class="status-dot"></i>${approved} approved sessions</span><span><i class="status-dot amber-dot"></i>${pending} waiting for review</span><span>Rates apply by effective date · INR</span></div>
   ${pending?`<div class="reminder amber-reminder"><span>!</span><div><b>${pending} submitted session${pending===1?'':'s'} still need review</b><p>Review them before finalising this month’s salary.</p></div><button class="table-action" data-jumpto="Approvals">Review now →</button></div>`:''}
-  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">SUMMARY</div><h2>${esc(payPeriod(state.month))}</h2></div><div class="row-actions"><button id="exportExcel" class="secondary">↓ Download monthly backup</button><button id="preparePayroll" class="primary" ${pending?'disabled title="Review pending sessions first"':''}>${state.payroll.some(p=>p.month===state.month&&p.status==='approved')?'Refresh drafts':'Save payroll drafts'}</button>${isAdmin?`<button id="approvePayroll" class="primary" ${pending?'disabled':''}>Review & approve</button>`:''}</div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Regular</th><th>Extra classes</th><th>Gross earnings</th><th>Net salary</th><th>Status</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7" class="empty-row">Approve teacher accounts to prepare payroll.</td></tr>'}</tbody></table></div><div class="table-note">Pay is calculated from approved hours × each teacher’s rate. Extra-class pay is listed separately. Admin approval locks the month’s salary figures.</div></section>
+  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">SUMMARY</div><h2>${esc(payPeriod(state.month))}</h2></div><div class="row-actions"><button id="exportExcel" class="secondary">↓ Download monthly backup</button><button id="preparePayroll" class="primary" ${pending?'disabled title="Review pending sessions first"':''}>${state.payroll.some(p=>p.month===state.month&&p.status==='approved')?'Refresh drafts':'Save payroll drafts'}</button>${isAdmin?`<button id="approvePayroll" class="primary" ${pending?'disabled':''}>Review & approve</button>`:''}</div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Regular</th><th>Extra classes</th><th>Gross earnings</th><th>Net salary</th><th>Status</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7" class="empty-row">Approve teacher accounts to prepare payroll.</td></tr>'}</tbody></table></div><div class="table-note">Regular pay is based on approved time inside the teacher’s usual workday; late starts and early finishes reduce the counted time. Time outside the usual window is shown and excluded from regular pay. Approved extra classes are listed separately. Scheduled time is compared on days with a recorded regular class; missing days are not automatically treated as unpaid leave. Each class uses the rate effective on its date, and admin approval locks the month’s figures.</div></section>
   <section class="panel"><div class="panel-heading"><div><div class="eyebrow">REVIEW & ADJUST</div><h2>Salary details</h2><p class="muted">Add incentives or deductions from the payslip before approval.</p></div></div><div class="adjust-list">${editableRows||'<div class="empty-card">No active teachers yet.</div>'}</div></section>
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">PAYMENT TRACKER</div><h2>Approved salaries</h2></div></div>${state.payroll.filter(p=>p.month===state.month&&p.status==='approved').map(p=>{const t=userById(p.teacherId)||teachers.find(x=>x.uid===p.teacherId);const vpa=state.privateTeachers.find(x=>x.uid===p.teacherId)?.upiId||'';return `<div class="list-row"><span class="list-main"><b>${esc(t?.name||p.teacherName)}</b><small>${esc(vpa||'Add a teacher UPI ID in Team settings')}</small></span><strong>${money(p.netSalary)}</strong>${p.paid?`<span class="status paid">Paid</span><small>${esc(p.utr||'')}</small>`:`${isAdmin?`<button class="outline-button upi-button" data-id="${esc(p.teacherId)}">Pay by UPI</button><button class="table-action mark-paid" data-id="${esc(p.teacherId)}">Mark paid</button>`:'<span class="status approved">Approved</span>'}`}</div>`}).join('')||'<div class="empty-card">Approve the salary month to start payment tracking.</div>'}</section>`;
 }
@@ -608,9 +636,10 @@ async function approveProfile(uid) {
   const v = await formDialog({ eyebrow:'APPROVE ACCESS', title:`Set up ${user.name}`, intro: role==='teacher' ? 'These details decide pay and reminders.' : 'Accountants can view records and prepare payroll drafts.', fields: role==='teacher' ? teacherFields({}, { phone:user.phone||'' }, false) : [{ name:'rate', label:'Hourly rate (₹)', type:'number', value:state.settings.defaultRate||150, min:1, required:true }], submit:'Approve access' });
   if (!v) return;
   const teacher = role === 'teacher';
+  if(teacher&&!/^\d{4}-\d{2}-\d{2}$/.test(v.rateEffectiveFrom||'')){notice('Choose the date this hourly rate starts.','error');return;}
   try {
     const changes={ role, active:true, rate:Math.round(v.rate), defaultHours:teacher?v.defaultHours:null, shiftStart:teacher?v.shiftStart:null, workDays:teacher?(v.workDays.length?v.workDays:[1,2,3,4,5,6]):null, department:teacher?v.department:'', employeeId:teacher?v.employeeId:'', joinDate:teacher?v.joinDate:'', designation:teacher?(v.designation||'Teacher'):'Accountant', approvedAt:serverTimestamp(), approvedBy:state.user.uid };
-    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);if(teacher&&(v.upiId||v.phone))batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId||'',phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});addAuditToBatch(batch,{action:'teacher.access_approved',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user.name,summary:`Approved ${role} access with an initial hourly rate of ${money(changes.rate)}.`,details:{role,initialRate:changes.rate}});});
+    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);if(teacher&&(v.upiId||v.phone))batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId||'',phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});if(teacher){appendTeacherRate(batch,{uid,name:user.name},changes.rate,v.rateEffectiveFrom);addAuditToBatch(batch,{action:'teacher.rate_set',entityType:'teacher rate',entityId:uid,subjectUid:uid,subjectName:user.name,summary:`Set initial hourly rate to ${money(changes.rate)} from ${v.rateEffectiveFrom}.`,details:{rate:changes.rate,effectiveFrom:v.rateEffectiveFrom}});}addAuditToBatch(batch,{action:'teacher.access_approved',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:user.name,summary:`Approved ${role} access with an initial hourly rate of ${money(changes.rate)}.`,details:{role,initialRate:changes.rate}});});
     await loadWorkspace(); notice(`${user.name} can now sign in.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
 }
@@ -656,6 +685,7 @@ async function addTeacherFromAdmin() {
       department:'', employeeId:'', joinDate:'', designation:'Teacher',
       approvedAt:serverTimestamp(), approvedBy:state.user.uid
      },{action:'teacher.access_approved',entityType:'staff account',entityId:createdUser.uid,subjectUid:createdUser.uid,subjectName:name,summary:`Created and activated a teacher account at ${money(Math.round(Number(state.settings.defaultRate)||150))} per hour.`,details:{role:'teacher',initialRate:Math.round(Number(state.settings.defaultRate)||150)}});
+    await commitBatch(batch=>{appendTeacherRate(batch,{uid:createdUser.uid,name},Math.round(Number(state.settings.defaultRate)||150),todayInIndia());addAuditToBatch(batch,{action:'teacher.rate_set',entityType:'teacher rate',entityId:createdUser.uid,subjectUid:createdUser.uid,subjectName:name,summary:`Set initial hourly rate to ${money(Math.round(Number(state.settings.defaultRate)||150))} from ${todayInIndia()}.`,details:{rate:Math.round(Number(state.settings.defaultRate)||150),effectiveFrom:todayInIndia()}});});
     teacherActivated=true;
     await loadWorkspace();
     notice(v.password
@@ -678,12 +708,13 @@ async function addTeacherFromAdmin() {
 async function editTeacher(uid) {
   const t = userById(uid); if (!t) return;
   const priv = state.privateTeachers.find(p=>p.uid===uid) || {};
-  const v = await formDialog({ eyebrow:'TEACHER SETTINGS', title:t.name, fields:teacherFields(t, priv, true), submit:'Save changes' });
+  const v = await formDialog({ eyebrow:'TEACHER SETTINGS', title:t.name, intro:'Changing the hourly rate saves a dated history entry. The effective date determines which rate applies to class sessions.', fields:teacherFields(t, priv, true), submit:'Save changes' });
   if (!v) return;
-  if (state.preview) { const oldRate=t.rate;Object.assign(t,{ rate:v.rate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active });await recordAudit({action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(oldRate||150)} → ${money(v.rate)}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate:oldRate||150,newRate:v.rate,active:v.active}});renderAdmin(); notice('Saved (demo).','success'); return; }
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.rateEffectiveFrom||'')){notice('Choose the date this hourly rate starts.','error');return;}
+  if (state.preview) { const oldRate=t.rate||150,newRate=Math.round(v.rate),rateRows=oldRate!==newRate?teacherRateRows(t,oldRate,newRate,v.rateEffectiveFrom):[];Object.assign(t,{ rate:newRate, defaultHours:v.defaultHours, shiftStart:v.shiftStart, workDays:v.workDays, department:v.department, employeeId:v.employeeId, designation:v.designation||'Teacher', joinDate:v.joinDate, active:v.active });rateRows.forEach(row=>state.teacherRates.push({id:`demo-rate-${Date.now()}-${Math.random()}`,...row,createdAt:new Date(),createdBy:state.user.uid}));await recordAudit({action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(oldRate)} → ${money(newRate)}${oldRate!==newRate?` from ${v.rateEffectiveFrom}`:''}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate,newRate,active:v.active,rateEffectiveFrom:v.rateEffectiveFrom}});renderAdmin(); notice('Saved (demo).','success'); return; }
   try {
-    const newRate=Math.round(v.rate),changes={rate:newRate,defaultHours:v.defaultHours,shiftStart:v.shiftStart,workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6],department:v.department,employeeId:v.employeeId,designation:v.designation||'Teacher',joinDate:v.joinDate,active:v.active,updatedAt:serverTimestamp(),updatedBy:state.user.uid};
-    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId,phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});addAuditToBatch(batch,{action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(t.rate||150)} → ${money(newRate)}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate:t.rate||150,newRate,active:v.active}});});
+    const oldRate=t.rate||150,newRate=Math.round(v.rate),rateRows=oldRate!==newRate?teacherRateRows(t,oldRate,newRate,v.rateEffectiveFrom):[],changes={rate:newRate,defaultHours:v.defaultHours,shiftStart:v.shiftStart,workDays:v.workDays.length?v.workDays:[1,2,3,4,5,6],department:v.department,employeeId:v.employeeId,designation:v.designation||'Teacher',joinDate:v.joinDate,active:v.active,updatedAt:serverTimestamp(),updatedBy:state.user.uid};
+    await commitBatch(batch=>{batch.update(doc(db,'users',uid),changes);batch.set(doc(db,'teacherPrivate',uid),{upiId:v.upiId,phone:v.phone||'',updatedAt:serverTimestamp(),updatedBy:state.user.uid},{merge:true});rateRows.forEach(row=>batch.set(doc(collection(db,'teacherRates')),{...row,createdBy:state.user.uid,createdAt:serverTimestamp()}));if(rateRows.length)addAuditToBatch(batch,{action:'teacher.rate_updated',entityType:'teacher rate',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Changed hourly rate from ${money(oldRate)} to ${money(newRate)} effective ${v.rateEffectiveFrom}.`,details:{oldRate,newRate,effectiveFrom:v.rateEffectiveFrom,historyEntries:rateRows.map(({rate,effectiveFrom})=>({rate,effectiveFrom}))}});addAuditToBatch(batch,{action:v.active?'teacher.profile_updated':'teacher.access_disabled',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:`Updated teacher settings; hourly rate ${money(oldRate)} → ${money(newRate)}.${v.active?'':' Teacher sign-in access disabled.'}`,details:{oldRate,newRate,active:v.active,rateEffectiveFrom:v.rateEffectiveFrom}});});
     await loadWorkspace(); notice('Teacher settings saved.','success');
   } catch(e){ notice(friendlyError(e),'error'); }
 }
@@ -793,19 +824,19 @@ function updateEstimate(card) {
   if(!card)return;
   const uid=card.dataset.teacher, teacher=userById(uid); if(!teacher)return;
   const changes=Object.fromEntries($$('[data-adjust]',card).map(input=>[input.dataset.adjust,Number(input.value)||0]));
-  const calc=calculatePayroll({sessions:state.sessions,rate:teacher.rate||150,month:state.month,...changes});
+  const calc=payrollValues(teacher,state.month,changes);
   const strong=$('strong',card); if(strong)strong.textContent=money(calc.netSalary);
   const foot=$('.adjust-foot .muted',card); if(foot)foot.textContent=`Regular ${money(calc.basicSalary)} + extra ${money(calc.extraClassEarnings)} · Net ${rupeesInWords(calc.netSalary)}`;
 }
 async function savePayrollDrafts() {
   if(state.sessions.some(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month)){notice('Review all submitted sessions for this month first.','error');return;}
   const teachers=state.users.filter(u=>u.active&&u.role==='teacher');
-  if(state.preview){for(const t of teachers){const card=$(`.adjust-card[data-teacher="${CSS.escape(t.uid)}"]`);const adjustments=card?Object.fromEntries($$('[data-adjust]',card).map(input=>[input.dataset.adjust,Number(input.value)||0])):adjustmentFor(t.uid);const value=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustments});const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);if(saved?.status==='approved')continue;const row={...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false};if(saved)Object.assign(saved,row);else state.payroll.push({id:`${state.month}_${t.uid}`,...row});}renderAdmin();notice('Payroll drafts saved in this preview.','success');return;}
+  if(state.preview){for(const t of teachers){const card=$(`.adjust-card[data-teacher="${CSS.escape(t.uid)}"]`);const adjustments=card?Object.fromEntries($$('[data-adjust]',card).map(input=>[input.dataset.adjust,Number(input.value)||0])):adjustmentFor(t.uid);const value=payrollValues(t,state.month,adjustments);const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);if(saved?.status==='approved')continue;const row={...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false};if(saved)Object.assign(saved,row);else state.payroll.push({id:`${state.month}_${t.uid}`,...row});}renderAdmin();notice('Payroll drafts saved in this preview.','success');return;}
   try {
     for(const t of teachers){
       const card=$(`.adjust-card[data-teacher="${CSS.escape(t.uid)}"]`);
       const adjustments=card?Object.fromEntries($$('[data-adjust]',card).map(input=>[input.dataset.adjust,Number(input.value)||0])):adjustmentFor(t.uid);
-      const value=calculatePayroll({sessions:state.sessions,rate:t.rate||150,month:state.month,...adjustments});
+      const value=payrollValues(t,state.month,adjustments);
       const saved=state.payroll.find(p=>p.month===state.month&&p.teacherId===t.uid);
       if(saved?.status==='approved')continue;
       await auditedSet('payroll',`${state.month}_${t.uid}`,{...value,teacherId:t.uid,teacherName:t.name,employeeId:t.employeeId||'',department:t.department||'',designation:t.designation||'Teacher',rate:t.rate||150,month:state.month,period:payPeriod(state.month),status:'draft',paid:false,calculatedAt:serverTimestamp(),calculatedBy:state.user.uid},{action:'payroll.draft_saved',entityType:'payroll',entityId:`${state.month}_${t.uid}`,subjectUid:t.uid,subjectName:t.name,summary:`Saved a ${state.month} payroll draft of ${money(value.netSalary)}.`,details:{month:state.month,netSalary:value.netSalary,rate:t.rate||150}});
@@ -818,7 +849,7 @@ async function approvePayrolls() {
   if(state.sessions.some(s=>s.status==='pending'&&istMonth(s.startedAt)===state.month)){notice('Review all submitted sessions for this month first.','error');return;}
   const docs=state.payroll.filter(p=>p.month===state.month&&p.status==='draft');
   if(!docs.length){notice('Save payroll drafts first.');return;}
-  const reviewRows=docs.map(p=>{const teacher=userById(p.teacherId);const warnings=[];if(!Number(teacher?.rate))warnings.push('Using the default ₹150 hourly rate');if(!Number(p.regularHours||0)&&!Number(p.extraHours||0))warnings.push('No approved hours');const long=state.sessions.some(s=>s.teacherId===p.teacherId&&istMonth(s.startedAt)===state.month&&sessionMinutesSafe(s)>720);if(long)warnings.push('Contains a session over 12 hours');return `<div class="payroll-review-row"><span><b>${esc(p.teacherName)}</b><small>${Number(p.regularHours||0).toFixed(2)} regular h · ${Number(p.extraHours||0).toFixed(2)} extra h${warnings.length?`<br><em>${esc(warnings.join(' · '))}</em>`:''}</small></span><strong>${money(p.netSalary)}</strong></div>`;}).join('');
+  const reviewRows=docs.map(p=>{const teacher=userById(p.teacherId);const warnings=[];if(!Number(teacher?.rate))warnings.push('Using the default ₹150 hourly rate');if(!Number(p.regularHours||0)&&!Number(p.extraHours||0))warnings.push('No approved hours');const long=state.sessions.some(s=>s.teacherId===p.teacherId&&istMonth(s.startedAt)===state.month&&sessionMinutesSafe(s)>720);if(long)warnings.push('Contains a session over 12 hours');return `<div class="payroll-review-row"><span><b>${esc(p.teacherName)}</b><small>${Number(p.regularHours||0).toFixed(2)} regular h of ${Number(p.scheduledHours||0).toFixed(2)} scheduled · ${Number(p.extraHours||0).toFixed(2)} approved extra h${Number(p.lateStartHours||0)?` · ${Number(p.lateStartHours).toFixed(2)} h late start`:''}${Number(p.earlyFinishHours||0)?` · ${Number(p.earlyFinishHours).toFixed(2)} h early finish`:''}${Number(p.lateEarlyShortfallHours||0)?` · ${Number(p.lateEarlyShortfallHours).toFixed(2)} h short`:''}${Number(p.overScheduleHours||0)?` · ${Number(p.overScheduleHours).toFixed(2)} h outside schedule excluded`:''}<br>${esc(payrollRateSummary(p))}${warnings.length?`<br><em>${esc(warnings.join(' · '))}</em>`:''}</small></span><strong>${money(p.netSalary)}</strong></div>`;}).join('');
   const total=docs.reduce((sum,p)=>sum+Number(p.netSalary||0),0);
   const review=formDialog({eyebrow:'FINAL PAYROLL REVIEW',title:`Review ${state.month} payroll`,intro:'Check each teacher’s net amount and any flags before locking this month. Your note appears on each payslip.',content:`<div class="payroll-review-list">${reviewRows}<div class="payroll-review-total"><span>Total net payroll · ${docs.length} teachers</span><strong>${money(total)}</strong></div></div>`,fields:[{name:'approvalNote',label:'Approval note for teachers',type:'textarea',required:true,placeholder:'e.g. Monthly salary approved after review'}],submit:'Approve and lock payroll'});
   const v=await review;
@@ -853,19 +884,21 @@ function buildSlip(teacher, payroll, sessions = state.sessions) {
   const days=payroll.presentDays ?? new Set(approved.filter(s=>s.sessionType==='regular').map(s=>istDay(s.startedAt))).size;
   const c = centreInfo(); const [l1,l2] = slipHeading(c.name);
   const other = (payroll.extraClassEarnings||0) + (payroll.otherEarnings||0);
+  const payRates=(payroll.rateBreakdown||[]).map(r=>`${money(r.rate)}/h from ${r.effectiveFrom}`).join(' · ')||`${money(payroll.rate||teacher.rate)}/h`;
+  const rateLabel=(payroll.rateBreakdown||[]).length>1?'Varies by effective date':money(payroll.rateBreakdown?.[0]?.rate||payroll.rate||teacher.rate);
   const line = (label, value) => `<div class="slip-line"><span>${label}</span><b>${money(value)}</b></div>`;
   const meta = (label, value) => `<div><small>${label}</small><b>${esc(value)}</b></div>`;
   return `<article class="salary-slip"><header><div class="slip-brand">${esc(l1)}<br><b>${esc(l2)}</b></div><div class="slip-centre">${esc(c.address)}<br><span>☎ ${esc(c.phone)} &nbsp;|&nbsp; ✉ ${esc(c.email)}</span></div></header><div class="slip-title"><div><h1>SALARY SLIP</h1><span>For the Month of: ${esc(payroll.period||payPeriod(payroll.month))}</span></div></div>
-  <div class="slip-meta">${meta('EMPLOYEE NAME',teacher.name||payroll.teacherName)}${meta('DATE OF JOINING',dmy(teacher.joinDate))}${meta('EMPLOYEE ID',teacher.employeeId||payroll.employeeId||'—')}${meta('TOTAL WORKING HRS',Number(payroll.regularHours||0).toFixed(2))}${meta('DEPARTMENT',teacher.department||payroll.department||'—')}${meta('PRESENT DAYS',days)}${meta('DESIGNATION',teacher.designation||payroll.designation||'Teacher')}${meta('PAYMENT DATE',dmy(paymentDateIso(payroll)))}${meta('PAY SCALE / HR',money(payroll.rate||teacher.rate))}</div>
+  <div class="slip-meta">${meta('EMPLOYEE NAME',teacher.name||payroll.teacherName)}${meta('DATE OF JOINING',dmy(teacher.joinDate))}${meta('EMPLOYEE ID',teacher.employeeId||payroll.employeeId||'—')}${meta('APPROVED REGULAR HRS',Number(payroll.regularHours||0).toFixed(2))}${meta('DEPARTMENT',teacher.department||payroll.department||'—')}${meta('PRESENT DAYS',days)}${meta('DESIGNATION',teacher.designation||payroll.designation||'Teacher')}${meta('PAYMENT DATE',dmy(paymentDateIso(payroll)))}${meta('PAY RATE',rateLabel)}</div>
   <div class="slip-columns"><section><h3>EARNINGS</h3>${line('Basic Salary',payroll.basicSalary)}${line('Performance Incentive',payroll.incentive)}${line('Other Earnings'+((payroll.extraHours||0)?` (incl. ${Number(payroll.extraHours).toFixed(2)} h extra classes)`:''),other)}<div class="slip-total"><span>TOTAL EARNINGS</span><b>${money(payroll.totalEarnings)}</b></div></section><section><h3>DEDUCTIONS</h3>${line('Leave Without Pay',payroll.leaveWithoutPay)}${line('Other Deductions',payroll.otherDeductions)}<div class="slip-total"><span>TOTAL DEDUCTIONS</span><b>${money(payroll.totalDeductions)}</b></div></section></div>
   <div class="net-salary"><span>NET SALARY</span><strong>${money(payroll.netSalary)}</strong></div><p class="words"><b>Net Salary in Words:</b> ${esc(rupeesInWords(payroll.netSalary).replace(/ Rupees Only$/,'').replace(/(Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety) (One|Two|Three|Four|Five|Six|Seven|Eight|Nine)/g,'$1-$2'))} only</p>${payroll.approvalNote?`<p class="words"><b>Admin approval note:</b> ${esc(payroll.approvalNote)}</p>`:''}
-  <div class="slip-columns"><section><h3>DETAILED SUMMARY</h3>${line('Gross Salary',payroll.totalEarnings)}${line('Total Deductions',payroll.totalDeductions)}${line('Net Salary',payroll.netSalary)}</section><section></section></div>
+  <div class="slip-columns"><section><h3>DETAILED SUMMARY</h3><div class="slip-line"><span>Scheduled regular time</span><b>${Number(payroll.scheduledHours||0).toFixed(2)} h</b></div><div class="slip-line"><span>Approved regular time paid</span><b>${Number(payroll.regularHours||0).toFixed(2)} h</b></div>${payroll.lateStartHours?`<div class="slip-line"><span>Late start</span><b>${Number(payroll.lateStartHours).toFixed(2)} h</b></div>`:''}${payroll.earlyFinishHours?`<div class="slip-line"><span>Early finish</span><b>${Number(payroll.earlyFinishHours).toFixed(2)} h</b></div>`:''}${payroll.lateEarlyShortfallHours?`<div class="slip-line"><span>Short of schedule</span><b>${Number(payroll.lateEarlyShortfallHours).toFixed(2)} h</b></div>`:''}${payroll.overScheduleHours?`<div class="slip-line"><span>Above regular schedule, excluded</span><b>${Number(payroll.overScheduleHours).toFixed(2)} h</b></div>`:''}<div class="slip-line"><span>Rates used</span><b>${esc(payRates)}</b></div>${line('Gross Salary',payroll.totalEarnings)}${line('Total Deductions',payroll.totalDeductions)}${line('Net Salary',payroll.netSalary)}</section><section></section></div>
   <footer><span>Employee Signature ____________________</span><span>Date ____________</span><span>Authorised Signature ____________________</span></footer><p class="slip-generated">This is a computer generated payslip.</p></article>`;
 }
 function printSlip(uid, selected) {
   const teacher=userById(uid)||state.profile;
   const payroll=selected||state.payroll.find(p=>p.month===state.month&&p.teacherId===uid)||{
-    ...calculatePayroll({sessions:state.sessions,rate:teacher.rate||150,month:state.month,...adjustmentFor(uid)}),
+    ...payrollValues(teacher,state.month,adjustmentFor(uid)),
     teacherId:uid,teacherName:teacher.name,rate:teacher.rate||150,month:state.month,period:payPeriod(state.month)
   };
   if(!payroll){notice('Save the payroll draft first.');return;}
@@ -882,7 +915,7 @@ function exportWorkbook(month) {
   if(!teachers.length){notice('There are no approved teachers yet.');return;}
   const rows=teachers.map(t=>{
     const saved=state.payroll.find(x=>x.month===month&&x.teacherId===t.uid);
-    const p=saved||{...calculatePayroll({sessions:state.sessions,rate:t.rate||150,month,...adjustmentFor(t.uid)}),period:payPeriod(month),month};
+    const p=saved||{...payrollValues(t,month,adjustmentFor(t.uid)),period:payPeriod(month),month};
     return {teacher:t,payroll:{...p,period:p.period||payPeriod(month),month},paymentDate:paymentDateIso({...p,month})};
   });
   const sessRows=[['Teacher','Date','Type','Class','Started','Ended','Hours','Status','Class note','Approval note','Closed by admin']];
@@ -921,7 +954,7 @@ function setupDemo(role) {
   state.users=[{uid:'demo-teacher',name:'Sample Teacher One',email:'teacher.one@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Sample Teacher Two',email:'teacher.two@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
   state.privateTeachers=[{uid:'demo-teacher',upiId:'teacher.one@upi'},{uid:'demo-teacher-2',upiId:'teacher.two@upi'}];
   state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Sample Teacher Two',sessionId:'live-demo',sessionType:'regular',classLevel:'10th class',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
-  state.corrections=[];state.payroll=[];state.auditLogs=[];
+  state.corrections=[];state.payroll=[];state.auditLogs=[];state.teacherRates=[];
 }
 
 if (!isFirebaseConfigured) renderConnect();

@@ -33,17 +33,88 @@ export function paidMinutes(session) {
   return Math.round(sessionMinutes(session) / 30) * 30;
 }
 
-export function calculatePayroll({ sessions = [], rate = 150, incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
+export function rateForSession(session, rateHistory = [], fallbackRate = 150) {
+  const day = istDay(session.startedAt);
+  const history = [...rateHistory]
+    .filter(item => item && /^\d{4}-\d{2}-\d{2}$/.test(String(item.effectiveFrom || '')) && Number(item.rate) > 0)
+    .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)) || ((getTime(a.createdAt)?.valueOf()||0)-(getTime(b.createdAt)?.valueOf()||0)));
+  let current = null;
+  for (const item of history) {
+    if (item.effectiveFrom > day) break;
+    current = item;
+  }
+  return current || { rate: Math.max(0, Math.round(Number(fallbackRate) || 0)), effectiveFrom: history[0]?.effectiveFrom || 'before recorded rate changes' };
+}
+
+export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], scheduledHours = 3, shiftStart = '09:00', workDays = [1,2,3,4,5,6], incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
   const approved = sessions.filter(s => s.status === 'approved' && istMonth(s.startedAt) === month);
   const regular = approved.filter(s => s.sessionType === 'regular');
   const extra = approved.filter(s => s.sessionType === 'extra');
-  const regularMinutes = regular.reduce((sum, s) => sum + paidMinutes(s), 0);
+  const workedRegularMinutes = regular.reduce((sum, s) => sum + paidMinutes(s), 0);
   const extraMinutes = extra.reduce((sum, s) => sum + paidMinutes(s), 0);
   const roundedRate = Math.max(0, Math.round(Number(rate) || 0));
+  const scheduledMinutesPerDay = Math.max(0, Number(scheduledHours) || 0) * 60;
+  const regularByDay = new Map();
+  regular.forEach(s => {
+    const day = istDay(s.startedAt);
+    if (!regularByDay.has(day)) regularByDay.set(day, []);
+    regularByDay.get(day).push(s);
+  });
+  let regularMinutes = 0;
+  let overScheduleMinutes = 0;
+  let lateStartMinutes = 0;
+  let earlyFinishMinutes = 0;
+  let basicPaise = 0;
+  let extraPaise = 0;
+  const rateRows = new Map();
+  const addRateMinutes = (session, minutes, type) => {
+    if (!minutes) return;
+    const selected = rateForSession(session, rateHistory, roundedRate);
+    const key = `${selected.effectiveFrom}|${selected.rate}`;
+    const row = rateRows.get(key) || { effectiveFrom: selected.effectiveFrom, rate: Number(selected.rate), regularMinutes: 0, extraMinutes: 0 };
+    row[type === 'regular' ? 'regularMinutes' : 'extraMinutes'] += minutes;
+    rateRows.set(key, row);
+    if (type === 'regular') basicPaise += minutes * Number(selected.rate) * 100 / 60;
+    else extraPaise += minutes * Number(selected.rate) * 100 / 60;
+  };
+  for (const [day, daySessions] of regularByDay) {
+    const weekday = new Date(`${day}T12:00:00+05:30`).getDay();
+    const isScheduledDay = workDays.includes(weekday);
+    const plannedMinutes = isScheduledDay ? scheduledMinutesPerDay : 0;
+    let remaining = plannedMinutes;
+    daySessions.sort((a, b) => getTime(a.startedAt) - getTime(b.startedAt));
+    const plannedStart = new Date(`${day}T${/^\d{2}:\d{2}$/.test(shiftStart) ? shiftStart : '09:00'}:00+05:30`);
+    const plannedEnd = new Date(plannedStart.getTime() + plannedMinutes * 60000);
+    const firstStart = Math.min(...daySessions.map(s => getTime(s.startedAt)?.getTime() || plannedStart.getTime()));
+    const lastEnd = Math.max(...daySessions.map(s => getTime(s.endedAt)?.getTime() || plannedEnd.getTime()));
+    if(isScheduledDay){
+      lateStartMinutes += Math.max(0, Math.round((firstStart - plannedStart.getTime()) / 60000));
+      earlyFinishMinutes += Math.max(0, Math.round((plannedEnd.getTime() - lastEnd) / 60000));
+    }
+    for (const session of daySessions) {
+      const minutes = paidMinutes(session);
+      const start = getTime(session.startedAt)?.getTime() || plannedStart.getTime();
+      const end = getTime(session.endedAt)?.getTime() || start;
+      const overlap = Math.max(0, Math.min(end, plannedEnd.getTime()) - Math.max(start, plannedStart.getTime())) / 60000;
+      const counted = Math.min(minutes, Math.floor(overlap), remaining);
+      regularMinutes += counted;
+      overScheduleMinutes += minutes - counted;
+      remaining -= counted;
+      addRateMinutes(session, counted, 'regular');
+    }
+  }
+  extra.forEach(session => addRateMinutes(session, paidMinutes(session), 'extra'));
+  const scheduledMinutes = [...regularByDay.keys()].filter(day => workDays.includes(new Date(`${day}T12:00:00+05:30`).getDay())).length * scheduledMinutesPerDay;
   const regularHours = Math.round(regularMinutes / 60 * 100) / 100;
   const extraHours = Math.round(extraMinutes / 60 * 100) / 100;
-  const basicSalary = Math.round(regularMinutes / 60 * roundedRate);
-  const extraClassEarnings = Math.round(extraMinutes / 60 * roundedRate);
+  const basicSalary = Math.round(basicPaise / 100);
+  const extraClassEarnings = Math.round(extraPaise / 100);
+  const rateBreakdown = [...rateRows.values()].sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom))).map(item => ({
+    ...item, regularHours: Math.round(item.regularMinutes / 60 * 100) / 100,
+    extraHours: Math.round(item.extraMinutes / 60 * 100) / 100,
+    regularEarnings: Math.round(item.regularMinutes * item.rate / 60),
+    extraEarnings: Math.round(item.extraMinutes * item.rate / 60)
+  }));
   const perf = Math.round(Number(incentive) || 0);
   const other = Math.round(Number(otherEarnings) || 0);
   const lwp = Math.round(Number(leaveWithoutPay) || 0);
@@ -52,10 +123,16 @@ export function calculatePayroll({ sessions = [], rate = 150, incentive = 0, oth
   const totalDeductions = lwp + deductions;
   return {
     regularHours, extraHours, totalHours: Math.round((regularHours + extraHours) * 100) / 100,
-    presentDays: new Set(regular.map(s => istDay(s.startedAt))).size,
+    scheduledHours: Math.round(scheduledMinutes / 60 * 100) / 100,
+    workedRegularHours: Math.round(workedRegularMinutes / 60 * 100) / 100,
+    lateStartHours: Math.round(lateStartMinutes / 60 * 100) / 100,
+    earlyFinishHours: Math.round(earlyFinishMinutes / 60 * 100) / 100,
+    lateEarlyShortfallHours: Math.round(Math.max(0, scheduledMinutes - regularMinutes) / 60 * 100) / 100,
+    overScheduleHours: Math.round(overScheduleMinutes / 60 * 100) / 100,
+    presentDays: regularByDay.size,
     rate: roundedRate, basicSalary, extraClassEarnings, incentive: perf, otherEarnings: other,
     leaveWithoutPay: lwp, otherDeductions: deductions, totalEarnings, totalDeductions,
-    netSalary: Math.max(0, totalEarnings - totalDeductions), approvedSessionIds: approved.map(s => s.id)
+    netSalary: Math.max(0, totalEarnings - totalDeductions), approvedSessionIds: approved.map(s => s.id), rateBreakdown
   };
 }
 
@@ -120,8 +197,8 @@ export function slipHeading(name) {
 export function buildPayrollSheets({ rows, month, centre = {} }) {
   const c = { ...CENTRE_DEFAULT, ...centre };
   const MONEY = '\\₹#,##0.00', DATE = 'dd-mmm-yyyy';
-  const head = ['For the Month of', 'Employee Name', 'Employee ID', 'Department', 'Designation', 'Date of Joining', 'Pay Period', 'Present Days ', 'Payment Date', 'Pay scale/hr', 'Working hrs', 'Total working hrs', 'Basic Salary', 'Performance Incentive', 'Other Earnings', 'Leave Without Pay', 'Other Deductions', 'Total '];
-  const sheet1 = { cells: {}, cols: [15, 26, 12, 14, 14, 14, 14, 12, 14, 12, 11, 16, 13, 18, 14, 17, 16, 12], merges: [] };
+  const head = ['For the Month of', 'Employee Name', 'Employee ID', 'Department', 'Designation', 'Date of Joining', 'Pay Period', 'Present Days ', 'Payment Date', 'Average pay rate/hr', 'Working hrs/day', 'Approved regular hrs', 'Basic Salary', 'Performance Incentive', 'Other Earnings', 'Leave Without Pay', 'Other Deductions', 'Total ', 'Rate and schedule detail'];
+  const sheet1 = { cells: {}, cols: [15, 26, 12, 14, 14, 14, 14, 12, 14, 16, 14, 18, 13, 18, 14, 17, 16, 12, 52], merges: [] };
   head.forEach((h, i) => { sheet1.cells[String.fromCharCode(65 + i) + '1'] = { t: 's', v: h }; });
   const monthSerial = excelSerial(`${month}-01`);
   const slips = [];
@@ -140,15 +217,17 @@ export function buildPayrollSheets({ rows, month, centre = {} }) {
     S[`G${r}`] = { t: 's', v: p.period };
     S[`H${r}`] = { t: 'n', v: p.presentDays || 0 };
     S[`I${r}`] = { t: 'n', v: excelSerial(paymentDate), z: DATE };
-    S[`J${r}`] = { t: 'n', v: p.rate };
+    S[`J${r}`] = { t: 'n', v: p.regularHours ? Math.round((p.basicSalary / p.regularHours) * 100) / 100 : p.rate };
     S[`K${r}`] = { t: 'n', v: Number(t.defaultHours || 3) };
     S[`L${r}`] = { t: 'n', v: p.regularHours };
-    S[`M${r}`] = { t: 'n', v: p.basicSalary, f: `ROUND(L${r}*J${r},0)` };
+    S[`M${r}`] = { t: 'n', v: p.basicSalary };
     S[`N${r}`] = { t: 'n', v: p.incentive };
     S[`O${r}`] = { t: 'n', v: otherEarn };
     S[`P${r}`] = { t: 'n', v: p.leaveWithoutPay };
     S[`Q${r}`] = { t: 'n', v: p.otherDeductions };
     S[`R${r}`] = { t: 'n', v: total, f: `SUM(M${r},N${r},O${r}-P${r}-Q${r})` };
+    const rateDetails=(p.rateBreakdown||[]).map(x=>`${x.effectiveFrom}: ₹${x.rate}/h`).join('; ')||`Current rate: ₹${p.rate}/h`;
+    S[`S${r}`] = { t:'s', v:`Scheduled ${Number(p.scheduledHours||0).toFixed(2)}h; approved regular ${Number(p.regularHours||0).toFixed(2)}h; late start ${Number(p.lateStartHours||0).toFixed(2)}h; early finish ${Number(p.earlyFinishHours||0).toFixed(2)}h; short ${Number(p.lateEarlyShortfallHours||0).toFixed(2)}h; outside schedule excluded ${Number(p.overScheduleHours||0).toFixed(2)}h. ${rateDetails}` };
 
     const [l1, l2] = slipHeading(c.name);
     const X = {};
@@ -164,7 +243,8 @@ export function buildPayrollSheets({ rows, month, centre = {} }) {
     s('E12', 'Present Days  :'); ref('F12', 'H', p.presentDays || 0);
     s('B13', 'Designation :'); ref('C13', 'E', t.designation || 'Teacher');
     s('E13', 'Payment Date :'); ref('F13', 'I', excelSerial(paymentDate), DATE);
-    s('B14', 'Pay scale/hr :'); ref('C14', 'J', p.rate);
+    s('B14', 'Average pay rate/hr :'); ref('C14', 'J', p.regularHours ? Math.round((p.basicSalary / p.regularHours) * 100) / 100 : p.rate);
+    s('B15', 'Rates and schedule :'); s('C15', `Scheduled ${Number(p.scheduledHours||0).toFixed(2)}h; regular paid ${Number(p.regularHours||0).toFixed(2)}h; late start ${Number(p.lateStartHours||0).toFixed(2)}h; early finish ${Number(p.earlyFinishHours||0).toFixed(2)}h; short ${Number(p.lateEarlyShortfallHours||0).toFixed(2)}h; outside schedule excluded ${Number(p.overScheduleHours||0).toFixed(2)}h. ${rateDetails}`);
     s('B16', 'EARNINGS'); s('E16', 'DEDUCTIONS');
     s('B17', 'Basic Salary'); ref('C17', 'M', p.basicSalary, MONEY);
     s('E17', 'Leave Without Pay'); ref('F17', 'P', p.leaveWithoutPay, MONEY);
@@ -184,7 +264,7 @@ export function buildPayrollSheets({ rows, month, centre = {} }) {
     let name = `${first} Salary Slip`.slice(0, 31), n = 2;
     while (slips.some(x => x.name === name)) name = `${first} Salary Slip (${n++})`.slice(0, 31);
     slips.push({ name, cells: X, cols: [4, 20.9, 18, 10.7, 28, 18, 4],
-      merges: ['B16:C16', 'B23:C23', 'B24:E24', 'B26:F26', 'B2:F2', 'B34:F34', 'B3:F3', 'B4:F4', 'B5:F5', 'B7:F7', 'C10:D10', 'C11:D11', 'C12:D12', 'C13:D13', 'C14:D14', 'D23:E23', 'E16:F16'] });
+      merges: ['B16:C16', 'B23:C23', 'B24:E24', 'B26:F26', 'B2:F2', 'B34:F34', 'B3:F3', 'B4:F4', 'B5:F5', 'B7:F7', 'C10:D10', 'C11:D11', 'C12:D12', 'C13:D13', 'C14:D14', 'C15:F15', 'D23:E23', 'E16:F16'] });
   });
   return { sheet1, slips };
 }

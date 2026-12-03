@@ -110,6 +110,22 @@ service cloud.firestore {
       allow delete: if isAdmin() && resource.data.status != 'approved';
     }
 
+    match /teacherRates/{rateId} {
+      allow read: if isAdmin() || isAccountant()
+        || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['teacherId','teacherName','rate','effectiveFrom','createdBy','createdAt'])
+        && request.resource.data.teacherId is string
+        && request.resource.data.teacherName is string
+        && request.resource.data.rate is number
+        && request.resource.data.rate > 0
+        && request.resource.data.effectiveFrom is string
+        && request.resource.data.effectiveFrom.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
     match /teacherPrivate/{uid} {
       allow read, write: if isAdmin();
     }
