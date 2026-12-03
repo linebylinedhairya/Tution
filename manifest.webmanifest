@@ -1,16 +1,31 @@
 {
+  "id": "./",
   "name": "Integrity Centre of Learning for Teachers",
   "short_name": "Integrity Teachers",
-  "id": "./",
+  "description": "A centre workspace for teachers and administrators to record class hours, review sessions, and prepare monthly payroll.",
+  "lang": "en-IN",
+  "dir": "ltr",
+  "categories": ["education", "business"],
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "launch_handler": { "client_mode": "focus-existing" },
+  "prefer_related_applications": false,
+  "orientation": "any",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "screenshots": [
+    { "src": "pwa-screenshot-wide.png", "sizes": "1280x720", "type": "image/png", "form_factor": "wide", "label": "Centre dashboard" },
+    { "src": "pwa-screenshot-narrow.png", "sizes": "720x1280", "type": "image/png", "form_factor": "narrow", "label": "Teacher class hours" }
+  ],
+  "shortcuts": [
+    { "name": "Class time and reviews", "short_name": "Class time", "description": "Open teacher hours or class reviews.", "url": "./?shortcut=class-time", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Payroll and payslips", "short_name": "Payroll", "description": "Open payroll or your payslips.", "url": "./?shortcut=payroll", "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

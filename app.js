@@ -222,6 +222,15 @@ async function loadWorkspace() {
   workspaceLoading=loadWorkspaceOnce();
   try{return await workspaceLoading;}finally{workspaceLoading=null;}
 }
+function applyPwaShortcut() {
+  const url = new URL(location.href), shortcut = url.searchParams.get('shortcut');
+  if (!shortcut) return;
+  url.searchParams.delete('shortcut');
+  history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  const role = state.profile?.role;
+  if (shortcut === 'class-time') state.tab = role === 'teacher' ? 'My hours' : role === 'admin' ? 'Approvals' : 'Payroll';
+  if (shortcut === 'payroll') state.tab = role === 'teacher' ? 'My payslips' : 'Payroll';
+}
 async function loadWorkspaceOnce() {
   const profileSnap = await getDoc(doc(db, 'users', state.user.uid));
   if (!profileSnap.exists()) { await signOut(auth); loginScreen('teacher'); return; }
@@ -263,6 +272,7 @@ async function loadWorkspaceOnce() {
       state.privateTeachers = privateRows.docs.map(d => ({ uid: d.id, ...d.data() }));
     } else state.privateTeachers = [];
   }
+  applyPwaShortcut();
   renderWorkspace();
 }
 function renderPending() {
@@ -904,13 +914,13 @@ function renderDemoLogin() {
 }
 function setupDemo(role) {
   state.preview=true;state.tab=role==='admin'?'Overview':'My hours';state.month=currentMonth();
-  state.profile={uid:'demo-'+role,name:role==='admin'?'Centre Admin':'Pallavi P. Muley',email:`${role}@demo.tuitionos`,role,active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics'};
+  state.profile={uid:'demo-'+role,name:role==='admin'?'Centre Admin':'Sample Teacher One',email:`${role}@demo.tuitionos`,role,active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics'};
   state.user={uid:state.profile.uid};state.settings={centreName:CENTRE_DEFAULT.name,defaultRate:150};
-  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Pallavi P. Muley',sessionType:type,classLevel:type==='regular'?'8th class':'',status,note:type==='extra'?'Extra revision class':'Mathematics',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
+  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Sample Teacher One',sessionType:type,classLevel:type==='regular'?'8th class':'',status,note:type==='extra'?'Extra revision class':'Mathematics',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
   state.sessions=[mk('s1',1,3,'regular'),mk('s2',2,2.5,'regular'),mk('s3',3,1.5,'extra'),mk('s4',4,3,'regular'),mk('s5',0,2,'extra','pending')];
-  state.users=[{uid:'demo-teacher',name:'Pallavi P. Muley',email:'pallavi@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Nikhil S. Yadav',email:'nikhil@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
-  state.privateTeachers=[{uid:'demo-teacher',upiId:'pallavi@upi'},{uid:'demo-teacher-2',upiId:'nikhil@upi'}];
-  state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Nikhil S. Yadav',sessionId:'live-demo',sessionType:'regular',classLevel:'10th class',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
+  state.users=[{uid:'demo-teacher',name:'Sample Teacher One',email:'teacher.one@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Sample Teacher Two',email:'teacher.two@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
+  state.privateTeachers=[{uid:'demo-teacher',upiId:'teacher.one@upi'},{uid:'demo-teacher-2',upiId:'teacher.two@upi'}];
+  state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Sample Teacher Two',sessionId:'live-demo',sessionType:'regular',classLevel:'10th class',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
   state.corrections=[];state.payroll=[];state.auditLogs=[];
 }
 

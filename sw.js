@@ -1,6 +1,6 @@
 // Keeps TuitionOS opening on a weak connection. Always tries the network first
 // so updates you publish show up straight away; falls back to the saved copy.
-const CACHE = 'tuitionos-v3';
+const CACHE = 'tuitionos-v5';
 const CACHEABLE = ['cdn.jsdelivr.net', 'www.gstatic.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
