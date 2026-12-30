@@ -1,5 +1,22 @@
 // English|Hindi|Marathi — one line per phrase. Edit here to improve any wording.
 window.TRANSLATIONS = `
+YOUR PAY SO FAR THIS MONTH|इस महीने अब तक का आपका वेतन|या महिन्यातील आतापर्यंतचा पगार
+from approved classes|स्वीकृत कक्षाओं से|मंजूर वर्गांमधून
+approved|स्वीकृत|मंजूर
+An estimate. Incentives and deductions are added by the admin.|यह अनुमान है। प्रोत्साहन और कटौती एडमिन जोड़ता है।|हा अंदाज आहे. प्रोत्साहन आणि कपात अ‍ॅडमिन जोडतो.
+TIME OFF|छुट्टी|रजा
+Leave requests|छुट्टी के अनुरोध|रजेच्या विनंत्या
+Ask for leave|छुट्टी माँगें|रजा मागा
+No leave requests.|कोई छुट्टी अनुरोध नहीं।|रजेची विनंती नाही.
+Decline|अस्वीकार करें|नाकारा
+First day|पहला दिन|पहिला दिवस
+Last day|आख़िरी दिन|शेवटचा दिवस
+Send request|अनुरोध भेजें|विनंती पाठवा
+CENTRE CALENDAR|केंद्र कैलेंडर|केंद्र दिनदर्शिका
+Holidays|छुट्टियाँ|सुट्ट्या
+No upcoming holidays.|आगे कोई छुट्टी नहीं।|पुढे सुट्टी नाही.
+Add holiday|छुट्टी जोड़ें|सुट्टी जोडा
+Timetable|समय-सारणी|वेळापत्रक
 Overview|सारांश|आढावा
 Approvals|स्वीकृतियाँ|मंजुरी
 Team|टीम|टीम

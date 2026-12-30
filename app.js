@@ -32,12 +32,12 @@ addEventListener('online', () => showConnection(true));
 addEventListener('offline', () => showConnection(false));
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, paidMinutes, rupeesInWords, currentMonth, payPeriod, upiPayLink } from './logic.js';
+import { CENTRE_DEFAULT, buildPayrollSheets, nextMonthFirst, slipHeading, money, getTime, istDay, istMonth, calculatePayroll, paidMinutes, rupeesInWords, currentMonth, payPeriod, upiPayLink, parseSlots, slotsFor, slotMinutes, timetableMinutes } from './logic.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const state = { user: null, profile: null, users: [], privateTeachers: [], teacherRates: [], sessions: [], live: null, corrections: [], payroll: [], auditLogs: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
+const state = { user: null, profile: null, users: [], privateTeachers: [], teacherRates: [], sessions: [], live: null, corrections: [], payroll: [], auditLogs: [], leaves: [], settings: {}, tab: 'Overview', month: currentMonth(), preview: false, suppressAuth: false };
 const TERMS_VERSION = '2026-12-recordkeeping-v1';
 
 function notice(message, type = 'info') {
@@ -170,7 +170,7 @@ function renderAboutTerms() {
   return `<div class="page-head"><div><div class="eyebrow">CENTRE INFORMATION</div><h1>About &amp; Terms</h1><p class="muted">How Integrity Centre of Learning for Teachers records class time and pay actions.</p></div></div><section class="panel terms-panel"><div class="eyebrow">RECORDKEEPING ACKNOWLEDGMENT</div><h2>Class time, approvals and payroll</h2><p class="muted">These app rules reflect the appointment-letter requirements for attendance, approved extra work, recorded or verified teaching hours, confidentiality and student safety.</p>${termsClausesHtml()}<div class="terms-status"><span class="status ${accepted?'approved':'pending'}">${accepted?'Acknowledged':'Acknowledgment required'}</span>${accepted&&state.profile.termsAcceptedAt?`<small>Version ${esc(TERMS_VERSION)} · ${dateLabel(state.profile.termsAcceptedAt,{year:'numeric'})}</small>`:''}</div><button id="reviewTerms" class="secondary">Review and acknowledge</button></section><section class="panel"><div class="eyebrow">ABOUT THE ACTIVITY HISTORY</div><h2>Traceable record of changes</h2><p>History entries show the actor, action, related teacher or record, and time. The app does not provide buttons to edit or delete history entries. Teachers can view their activity and changes that affect their records; admins can review the centre history.</p><p class="small">Keep signed appointment letters and exported monthly records with your centre files. The activity history supports traceability; it is not a guarantee against disputes and does not replace applicable recordkeeping requirements.</p></section>`;
 }
 function auditActionLabel(action) {
-  return ({'auth.sign_in':'Signed in','auth.sign_out':'Signed out','security.password_reset_requested':'Requested a password reset','terms.acknowledged':'Acknowledged app terms','session.started':'Started a class timer','session.submitted':'Submitted class time','session.approved':'Approved a class session','session.rejected':'Returned a class session for correction','correction.requested':'Requested a record correction','correction.reviewed':'Reviewed a correction request','teacher.access_approved':'Approved teacher access','teacher.access_rejected':'Declined teacher access','teacher.access_reopened':'Reopened teacher access request','teacher.access_removed':'Removed teacher profile','teacher.profile_updated':'Updated teacher settings','teacher.access_disabled':'Disabled teacher access','teacher.rate_set':'Set an hourly rate','teacher.rate_updated':'Changed an hourly rate','payroll.draft_saved':'Saved a payroll draft','payroll.approved':'Approved monthly payroll','payroll.marked_paid':'Marked a payment paid','centre.settings_updated':'Updated centre settings','payroll.exported':'Downloaded a monthly payroll record','backup.downloaded':'Downloaded monthly backup','timer.closed_by_admin':'Closed a teacher class timer'})[action]||String(action||'Activity').replace(/[._]/g,' ');
+  return ({'auth.sign_in':'Signed in','auth.sign_out':'Signed out','security.password_reset_requested':'Requested a password reset','terms.acknowledged':'Acknowledged app terms','session.started':'Started a class timer','session.submitted':'Submitted class time','session.approved':'Approved a class session','session.rejected':'Returned a class session for correction','correction.requested':'Requested a record correction','correction.reviewed':'Reviewed a correction request','leave.requested':'Asked for leave','leave.reviewed':'Answered a leave request','teacher.timetable_updated':'Changed a timetable','teacher.access_approved':'Approved teacher access','teacher.access_rejected':'Declined teacher access','teacher.access_reopened':'Reopened teacher access request','teacher.access_removed':'Removed teacher profile','teacher.profile_updated':'Updated teacher settings','teacher.access_disabled':'Disabled teacher access','teacher.rate_set':'Set an hourly rate','teacher.rate_updated':'Changed an hourly rate','payroll.draft_saved':'Saved a payroll draft','payroll.approved':'Approved monthly payroll','payroll.marked_paid':'Marked a payment paid','centre.settings_updated':'Updated centre settings','payroll.exported':'Downloaded a monthly payroll record','backup.downloaded':'Downloaded monthly backup','timer.closed_by_admin':'Closed a teacher class timer'})[action]||String(action||'Activity').replace(/[._]/g,' ');
 }
 function renderHistory() {
   const items=state.auditLogs||[];
@@ -270,6 +270,7 @@ async function loadWorkspaceOnce() {
       getDocs(query(collection(db,'auditLogs'),where('subjectUid','==',state.user.uid),limit(250))),
       getDocs(query(collection(db,'teacherRates'),where('teacherId','==',state.user.uid)))
     ]);
+    state.leaves = await loadLeaves(query(collection(db,'leaveRequests'),where('teacherId','==',state.user.uid)));
     state.live = active.exists() ? { id: active.data().sessionId, ...active.data() } : null;
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>getTime(b.startedAt)-getTime(a.startedAt));
     state.payroll = pays.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b)=>String(b.month).localeCompare(a.month));
@@ -285,6 +286,7 @@ async function loadWorkspaceOnce() {
       getDocs(query(collection(db,'auditLogs'),orderBy('createdAt','desc'),limit(400))),
       getDocs(collection(db,'teacherRates'))
     ]);
+    state.leaves = await loadLeaves(collection(db,'leaveRequests'));
     state.users = users.docs.map(d => ({ uid: d.id, ...d.data() }));
     state.sessions = sessions.docs.map(d => ({ id: d.id, ...d.data() }));
     state.live = live.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -344,25 +346,28 @@ function renderTeacher() {
   const localNow = new Intl.DateTimeFormat('en-GB', { timeZone:'Asia/Kolkata', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).format(new Date());
   const weekdayName = new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',weekday:'short'}).format(new Date());
   const weekday = ({Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6,Sun:7})[weekdayName];
-  const workDays = profile.workDays || [1,2,3,4,5,6];
-  const shouldRemind = !hasToday && workDays.includes(weekday) && localNow >= (profile.shiftStart || '09:00');
+  const todaySlots = slotsFor(todayInIndia(), scheduleOf(profile));
+  const firstClass = todaySlots.length ? clock(todaySlots[0][0]) : '';
+  const shouldRemind = !hasToday && firstClass && localNow >= firstClass && !offToday(profile.uid || state.user.uid);
   const liveMins = state.live ? Math.max(0, Math.floor((Date.now() - getTime(state.live.startedAt).getTime())/60000)) : 0;
-  const runLong = Boolean(state.live) && liveMins > Number(profile.defaultHours||3)*60 + 30;
+  const runLong = Boolean(state.live) && ranTooLong(state.live, profile);
   const historyRows = history.map(s => `<tr><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':'Regular'}${s.classLevel?` · ${esc(s.classLevel)}`:''}${subjectTag(s)}</span></td><td>${timeLabel(s.startedAt)} – ${timeLabel(s.endedAt)}${s.timeEdited?'<small class="table-sub">time entered by you</small>':''}</td><td>${durationLabel(sessionMinutesSafe(s))}<small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small></td><td><span class="status ${esc(s.status)}">${statusLabel(s.status)}</span>${s.reviewNote?`<small class="table-sub">Admin: ${esc(s.reviewNote)}</small>`:''}</td><td>${s.status==='rejected'?`<button class="table-action request-correction" data-id="${esc(s.id)}">Ask admin</button>`:''}</td></tr>`).join('');
   const content = `<div class="page-head"><div><div class="eyebrow">${dateLabel(new Date(),{weekday:'long',month:'long',day:'numeric'})}</div><h1>Good ${greeting()}, ${esc(profile.name.split(' ')[0])}</h1><p class="muted">Your hours are reviewed by the centre admin before they count toward payroll.</p></div><span class="pill soft">₹${Number(profile.rate||150).toLocaleString('en-IN')} / hour</span></div>
-  ${runLong?`<div class="reminder amber-reminder"><span class="reminder-icon">!</span><div><b>Your class timer is still running</b><p>It has been running ${durationLabel(liveMins)}, longer than your usual ${Number(profile.defaultHours||3)} h. If you have finished, tap “I’ve left class”. If you left earlier, tap “I left earlier” and enter your real end time.</p></div></div>`:''}
-  ${shouldRemind?`<div class="reminder"<span class="reminder-icon">◷</span><div><b>Haven’t logged today’s class yet?</b><p>Your usual start time is ${esc(profile.shiftStart || '09:00')}. Start your timer when your class begins.</p></div></div>`:''}
+  ${runLong?`<div class="reminder amber-reminder" id="longRun"><span class="reminder-icon">!</span><div><b>Your class timer is still running</b><p>It has been running ${durationLabel(liveMins)}, longer than your class time. If you have finished, tap “I’ve left class”. If you left earlier, tap “I left earlier” and enter your real end time.</p></div></div>`:''}
+  ${shouldRemind?`<div class="reminder"><span class="reminder-icon">◷</span><div><b>Haven’t logged today’s class yet?</b><p>Your class today starts at ${esc(firstClass)}. Start your timer when your class begins.</p></div></div>`:''}
+  ${runningPayHtml(profile)}
   <div class="teacher-grid"><section class="panel timer-panel"><div class="panel-top"><div><div class="eyebrow">TODAY’S CLASS TIME</div><h2>${state.live?'Your class is in progress':'Ready when you are'}</h2></div><span class="live-dot ${state.live?'on':''}"></span></div>${state.live?`<div class="timer-display" id="timerDisplay">${durationLabel(liveMins)}</div><p class="muted">Started ${timeLabel(state.live.startedAt)} · ${state.live.sessionType==='extra'?'Extra class':`Regular ${state.live.classLevel||'class'}`}${subjectTag(state.live)}</p><button id="endClass" class="danger full-width">I’ve left class <span>↗</span></button><p class="tiny muted center">Your end time will be recorded now and sent for review.</p><button id="fixEnd" class="text-button full-width" type="button">I left earlier. Set my end time</button>`:`<div class="timer-icon">◷</div><p class="muted">Tap when you enter class. TuitionOS will time the session for you.</p><label class="field-label">What are you teaching?<select id="sessionType"><option value="regular">Regular class</option><option value="extra">Extra class</option></select></label><label class="field-label" id="classLevelField">Which class?<select id="classLevel" required><option value="">Choose a class</option>${Array.from({length:12},(_,i)=>`<option value="${i+1}${['th','st','nd','rd'][i===0?1:i===1?2:i===2?3:0]} class">${i+1}${['th','st','nd','rd'][i===0?1:i===1?2:i===2?3:0]} class</option>`).join('')}</select></label><label class="field-label">Which subject?<select id="subject" required></select></label><label class="field-label">Class note <span class="optional">optional</span><input id="sessionNote" maxlength="120" placeholder="e.g. Mathematics"></label><button id="startClass" class="primary full-width">I’m in class now <span>→</span></button><button id="forgotStart" class="text-button full-width" type="button">I forgot to start earlier</button>`}</section>
   <section class="panel today-panel"><div class="eyebrow">THIS MONTH</div><h2>Your hours at a glance</h2><div class="stats-row"><div><strong>${today.length}</strong><small>sessions today</small></div><div><strong>${state.sessions.filter(s=>s.status==='pending').length}</strong><small>waiting review</small></div><div><strong>${state.payroll.find(p=>p.status==='approved')?money(state.payroll.find(p=>p.status==='approved').netSalary):'—'}</strong><small>latest approved pay</small></div></div><div class="tip-box"><span>✦</span><p>Submitted sessions are locked. If something looks wrong, ask the admin to correct it.</p></div><div class="tip-box"><span>☎</span><p>Tip: add this page to your phone’s home screen (browser menu → Add to Home screen) so you can open it like an app.</p></div></section></div>
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">YOUR RECORD</div><h2>Recent class sessions</h2></div><span class="quiet">${state.sessions.length} total</span></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Time</th><th>Duration</th><th>Status</th><th></th></tr></thead><tbody>${historyRows||'<tr><td colspan="6" class="empty-row">Your submitted sessions will show here.</td></tr>'}</tbody></table></div></section>
   ${state.corrections.length?`<section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">FOLLOW-UP</div><h2>Correction requests</h2></div></div>${state.corrections.slice(0,5).map(c=>`<div class="list-row"><span>${esc(c.reason)}</span><span class="status ${esc(c.status||'pending')}">${statusLabel(c.status||'pending')}</span></div>`).join('')}</section>`:''}`;
-  shell(content, 'My hours');
+  shell(content + leaveHtml(false) + holidayHtml(false), 'My hours');
+  bindExtras();
   if ($('#classLevel')) $('#classLevel').innerHTML = `<option value="">Choose a class</option>${classLevels().map(level=>`<option value="${esc(level)}">${esc(level)}</option>`).join('')}`;
   if ($('#subject')) $('#subject').innerHTML = subjectOptions();
   if (state.live) {
     $('#endClass').onclick = () => endClass();
     $('#fixEnd').onclick = () => endClass(true);
-    const timer = setInterval(() => { if (!$('#timerDisplay')) return clearInterval(timer); $('#timerDisplay').textContent = durationLabel(Math.floor((Date.now()-getTime(state.live.startedAt).getTime())/60000)); }, 15000);
+    const timer = setInterval(() => { if (!$('#timerDisplay') || !state.live) return clearInterval(timer); if (!$('#longRun') && !document.querySelector('dialog[open]') && ranTooLong(state.live, state.profile)) { clearInterval(timer); return renderTeacher(); } $('#timerDisplay').textContent = durationLabel(Math.floor((Date.now()-getTime(state.live.startedAt).getTime())/60000)); }, 15000);
   } else { $('#startClass').onclick = startClass; $('#forgotStart').onclick = forgotStart; $('#sessionType').onchange = () => { $('#classLevelField').hidden = $('#sessionType').value !== 'regular'; }; }
   $$('.request-correction').forEach(button => button.onclick = () => requestCorrection(button.dataset.id));
   if(state.preview)bindDemoTeacherControls();
@@ -516,31 +521,133 @@ function renderAdmin() {
     ${backupBannerHtml(isAdmin)}<div class="metric-grid"><section class="metric-card"><span class="metric-icon purple">◷</span><small>Needs your review</small><strong>${pendingSessions.length}</strong><span>${pendingProfiles.length} account requests</span></section><section class="metric-card"><span class="metric-icon blue">♙</span><small>Active teachers</small><strong>${teachers.filter(t=>t.active).length}</strong><span>${teachers.length} teacher accounts</span></section><section class="metric-card"><span class="metric-icon orange">◉</span><small>Live class timers</small><strong>${activeTimers.length}</strong><span>In progress right now</span></section><section class="metric-card"><span class="metric-icon green">₹</span><small>Approved hours this month</small><strong>${(approvedMonth.reduce((a,s)=>a+sessionMinutesSafe(s),0)/60).toFixed(2)}h</strong><span>Regular and extra classes</span></section></div>
     ${liveHtml(isAdmin)}<div class="overview-grid"><section class="panel"><div class="panel-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2>What needs attention</h2></div><button class="table-action" data-jumpto="Approvals">See all →</button></div>${pendingSessions.slice(0,5).map(s=>`<div class="list-row">${avatarHtml(userById(s.teacherId)||{name:s.teacherName},'tiny-avatar')}<span class="list-main"><b>${esc(s.teacherName)}</b><small>${s.sessionType==='extra'?'Extra class':'Regular class'}${subjectTag(s)} · ${dateLabel(s.startedAt)} · ${durationLabel(sessionMinutesSafe(s))} (counts as ${durationLabel(paidMinutes(s))})</small></span><button class="outline-button approve-session" data-id="${esc(s.id)}">Review</button></div>`).join('')||'<div class="empty-card">All caught up. No class sessions need review.</div>'}</section><section class="panel"><div class="panel-heading"><div><div class="eyebrow">MONTHLY PAYROLL</div><h2>${esc(state.month)}</h2></div><button class="table-action" data-jumpto="Payroll">Open →</button></div>${monthPreview.slice(0,5).map(x=>`<div class="payroll-mini"><span>${esc(x.teacher.name)}</span><b>${money(x.values.netSalary)}</b></div>`).join('')||'<div class="empty-card">Approve class hours to preview payroll.</div>'}<div class="quiet-total"><span>Estimated net payroll</span><strong>${money(monthPreview.reduce((sum,x)=>sum+x.values.netSalary,0))}</strong></div></section></div>`;
   } else if (state.tab === 'Approvals') {
-    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':`Regular${s.classLevel?` · ${esc(s.classLevel)}`:''}`}${subjectTag(s)}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Usual: ${Number(person?.defaultHours||3)} h</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
+    content = `<div class="page-head"><div><div class="eyebrow">REVIEW INBOX</div><h1>Approvals</h1><p class="muted">Check each submitted timer before it counts toward the teacher’s pay.</p></div><span class="pill amber">${pendingSessions.length} waiting</span></div><section class="panel table-panel"><div class="panel-heading"><div><h2>Class sessions</h2><p class="muted">Start and end times are recorded by TuitionOS. Submitted entries are locked for teachers.</p></div>${isAdmin?bulkHtml(pendingSessions):''}</div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Date</th><th>Class</th><th>Started</th><th>Ended</th><th>Hours</th><th>Note</th><th></th></tr></thead><tbody>${pendingSessions.map(s=>{const person=userById(s.teacherId);const mins=sessionMinutesSafe(s);return `<tr><td><b>${esc(s.teacherName)}</b></td><td>${dateLabel(s.startedAt,{year:'numeric'})}</td><td><span class="type-pill ${s.sessionType}">${s.sessionType==='extra'?'Extra class':`Regular${s.classLevel?` · ${esc(s.classLevel)}`:''}`}${subjectTag(s)}</span></td><td>${timeLabel(s.startedAt)}</td><td>${timeLabel(s.endedAt)}</td><td><b>${durationLabel(mins)}</b><small class="table-sub">counts as ${durationLabel(paidMinutes(s))}</small>${s.sessionType==='regular'?`<small class="table-sub">Timetable: ${durationLabel(slotMinutes(slotsFor(istDay(s.startedAt),scheduleOf(person))))}</small>`:''}${mins>720?'<small class="table-alert">Over 12 hours</small>':''}${flagHtml(s,person,mins)}</td><td>${esc(s.note||'—')}</td><td>${isAdmin?`<div class="row-actions"><button class="mini-approve approve-session" data-id="${esc(s.id)}">Approve</button><button class="mini-reject reject-session" data-id="${esc(s.id)}">Reject</button></div>`:'Read only'}</td></tr>`}).join('')||'<tr><td colspan="8" class="empty-row">No sessions are waiting for approval.</td></tr>'}</tbody></table></div></section>
     <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">TEACHER FOLLOW-UPS</div><h2>Correction requests</h2></div></div>${state.corrections.filter(c=>c.status==='pending').map(c=>`<div class="list-row"><span class="list-main"><b>${esc(userById(c.teacherId)?.name||'Teacher')}</b><small>Session ${esc(c.sessionId)} · ${esc(c.reason)}</small></span><button class="outline-button resolve-request" data-id="${esc(c.id)}">Mark reviewed</button></div>`).join('')||'<div class="empty-card">No correction requests.</div>'}</section>`;
   } else if (state.tab === 'Team') {
     content = `<div class="page-head"><div><div class="eyebrow">PEOPLE & ACCESS</div><h1>Your team</h1><p class="muted">Approve account requests, set schedules and rates, and keep access current.</p></div><div class="row-actions">${isAdmin?'<button id="addTeacher" class="primary">Add teacher</button>':''}<span class="pill soft">${teachers.filter(t=>t.active).length} active teachers</span></div></div>
     ${isAdmin&&pendingProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">NEW REQUESTS</div><h2>Waiting for approval <span class="count-bubble">${pendingProfiles.length}</span></h2></div></div>${pendingProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)} · requested ${dateLabel(u.createdAt)}${u.phone?` · ${esc(u.phone)}`:' · no phone given'}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<select class="request-role" data-id="${esc(u.uid)}"><option value="teacher">Teacher</option><option value="accountant">Accountant</option></select><button class="danger small-button reject-user" data-id="${esc(u.uid)}">Reject</button><button class="primary small-button approve-user" data-id="${esc(u.uid)}">Approve access</button></div>`).join('')}</section>`:''}
     ${isAdmin&&declinedProfiles.length?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">DECLINED</div><h2>Rejected requests <span class="count-bubble">${declinedProfiles.length}</span></h2></div></div>${declinedProfiles.map(u=>`<div class="request-row">${avatarHtml(u,'')}<span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}${u.phone?` · ${esc(u.phone)}`:''}</small></span>${u.phone?`<a class="outline-button small-button call-link" href="tel:${esc(String(u.phone).replace(/[^\d+]/g,''))}">📞 Call</a>`:''}<button class="secondary small-button reopen-user" data-id="${esc(u.uid)}">Reconsider</button><button class="danger small-button remove-user" data-id="${esc(u.uid)}">Remove</button></div>`).join('')}</section>`:''}
-    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${esc(t.shiftStart||'09:00')}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button> <button class="table-action delete-teacher" data-id="${esc(t.uid)}" style="color:var(--red)">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
+    <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">STAFF DIRECTORY</div><h2>Teacher profiles</h2></div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Department</th><th>Usual hours</th><th>Hourly rate</th><th>Usual start</th><th>Phone</th><th>UPI ID</th><th>Access</th></tr></thead><tbody>${teachers.map(t=>`<tr><td><span class="teacher-cell">${avatarHtml(t,'tiny-avatar')}<span><b>${esc(t.name)}</b><small>${esc(t.email)}</small></span></span></td><td>${esc(t.department||'—')}</td><td>${Number(t.defaultHours||3)} h</td><td>${money(t.rate||150)}/h</td><td>${hasTimetable(t)?'':esc(t.shiftStart||'09:00')}${isAdmin?` <button class="table-action set-timetable" data-id="${esc(t.uid)}">${hasTimetable(t)?'Timetable':'Set timetable'}</button>`:''}</td><td>${(()=>{const ph=state.privateTeachers.find(p=>p.uid===t.uid)?.phone||t.phone;return ph?`<a href="tel:${esc(String(ph).replace(/[^\d+]/g,''))}">${esc(ph)}</a>`:'Not added'})()}</td><td>${esc(state.privateTeachers.find(p=>p.uid===t.uid)?.upiId||'Not added')}</td><td><span class="status ${t.active?'approved':'inactive'}">${t.active?'Active':'Disabled'}</span>${isAdmin?` <button class="table-action edit-teacher" data-id="${esc(t.uid)}">Edit</button> <button class="table-action delete-teacher" data-id="${esc(t.uid)}" style="color:var(--red)">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="8" class="empty-row">No teacher accounts have been approved yet.</td></tr>'}</tbody></table></div></section>
     ${staff.some(u=>u.role==='accountant')?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">PAYROLL ACCESS</div><h2>Accountants</h2></div></div>${staff.filter(u=>u.role==='accountant').map(u=>`<div class="list-row"><span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></span><span class="status ${u.active?'approved':'inactive'}">${u.active?'Active':'Disabled'}</span></div>`).join('')}</section>`:''}`;
   } else if (state.tab === 'History') content = renderHistory();
   else if (state.tab === 'About & Terms') content = renderAboutTerms();
   else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
   else if (state.tab === 'Settings') content = renderSettings(isAdmin);
   else if (state.tab === 'My payslips') content = renderTeacherPayslips();
+  if (state.tab === 'Overview') content += (isAdmin || state.profile.role === 'accountant' ? leaveHtml(isAdmin) : '') + holidayHtml(isAdmin);
   shell(content, state.tab);
   bindAdminActions(isAdmin);
+  bindExtras();
   if(state.preview)bindDemoControls();
 }
 function userById(uid) { return (state.users||[]).find(u=>u.uid===uid); }
+
+// ----- Timetable, running pay, leave, holidays, WhatsApp -----
+const scheduleOf = t => ({ timetable:t?.timetable, shiftStart:t?.shiftStart||'09:00', scheduledHours:t?.defaultHours||3, workDays:t?.workDays||[1,2,3,4,5,6] });
+const hasTimetable = t => Object.values(t?.timetable||{}).some(v=>String(v||'').trim());
+const clock = m => `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+function ranTooLong(live, teacher) {
+  const start = getTime(live.startedAt); if (!start) return false;
+  const day = istDay(start), midnight = new Date(`${day}T00:00:00+05:30`).getTime();
+  // Warn 15 minutes after the class should have ended; otherwise after the usual hours.
+  const slot = live.sessionType === 'regular' && slotsFor(day, scheduleOf(teacher)).find(([a,b]) => start.getTime() < midnight + b*60000 && start.getTime() >= midnight + (a-60)*60000);
+  return Date.now() > (slot ? midnight + (slot[1]+15)*60000 : start.getTime() + (Number(teacher?.defaultHours||3)*60+30)*60000);
+}
+function runningPayHtml(profile) {
+  const month = currentMonth(), v = payrollValues({ ...profile, uid:state.user.uid }, month, {});
+  const waiting = state.sessions.filter(s=>s.status==='pending'&&istMonth(s.startedAt)===month).reduce((a,s)=>a+paidMinutes(s),0);
+  return `<section class="panel"><div class="eyebrow">YOUR PAY SO FAR THIS MONTH</div><div class="stats-row"><div><strong>${money(v.basicSalary+v.extraClassEarnings)}</strong><small>from approved classes</small></div><div><strong>${v.totalHours.toFixed(2)} h</strong><small>approved</small></div><div><strong>${(waiting/60).toFixed(2)} h</strong><small>waiting review</small></div></div><p class="tiny muted">An estimate. Incentives and deductions are added by the admin.</p></section>`;
+}
+async function loadLeaves(ref) {
+  try { return (await getDocs(ref)).docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>String(b.from).localeCompare(a.from)); }
+  catch (error) { console.warn('Leave requests could not be loaded', error); return []; }
+}
+const offToday = uid => (state.settings.holidays||[]).some(h=>h.date===todayInIndia()) || state.leaves.some(l=>l.teacherId===uid&&l.status==='approved'&&l.from<=todayInIndia()&&l.to>=todayInIndia());
+const leaveStatus = { pending:'Waiting review', approved:'Approved', declined:'Declined' };
+const leaveDates = l => l.from === l.to ? dmy(l.from) : `${dmy(l.from)} – ${dmy(l.to)}`;
+function leaveHtml(isAdmin) {
+  const teacher = state.profile.role === 'teacher';
+  const rows = state.leaves.filter(l=>teacher || l.status==='pending' || l.to>=todayInIndia()).slice(0,10).map(l=>`<div class="list-row"><span class="list-main"><b>${teacher?esc(leaveDates(l)):esc(l.teacherName)}</b><small>${teacher?'':`${esc(leaveDates(l))} · `}<span data-noi18n>${esc(l.reason)}</span>${l.reviewNote?` · Admin: ${esc(l.reviewNote)}`:''}</small></span>${isAdmin&&l.status==='pending'?`<button class="mini-approve leave-review" data-id="${esc(l.id)}" data-status="approved">Approve</button><button class="mini-reject leave-review" data-id="${esc(l.id)}" data-status="declined">Decline</button>`:`<span class="status ${l.status==='declined'?'rejected':esc(l.status)}">${leaveStatus[l.status]||esc(l.status)}</span>`}</div>`).join('');
+  return `<section class="panel"><div class="panel-heading"><div><div class="eyebrow">TIME OFF</div><h2>Leave requests</h2></div>${teacher?'<button class="outline-button" id="askLeave">Ask for leave</button>':''}</div>${rows||'<div class="empty-card">No leave requests.</div>'}</section>`;
+}
+function holidayHtml(isAdmin) {
+  const rows = (state.settings.holidays||[]).filter(h=>h.date>=todayInIndia()).map(h=>`<div class="list-row"><span class="list-main"><b data-noi18n>${esc(h.name)}</b><small>${esc(dmy(h.date))}</small></span>${isAdmin?`<button class="table-action remove-holiday" data-date="${esc(h.date)}">Remove</button>`:''}</div>`).join('');
+  return `<section class="panel"><div class="panel-heading"><div><div class="eyebrow">CENTRE CALENDAR</div><h2>Holidays</h2></div>${isAdmin?'<button class="outline-button" id="addHoliday">Add holiday</button>':''}</div>${rows||'<div class="empty-card">No upcoming holidays.</div>'}</section>`;
+}
+function whatsappHtml(payroll, teacher) {
+  let phone = String(state.privateTeachers.find(x=>x.uid===payroll.teacherId)?.phone || teacher?.phone || '').replace(/\D/g,'').replace(/^0+/,'');
+  if (phone.length === 10) phone = `91${phone}`;
+  if (phone.length < 11) return '<small class="muted">No phone number</small>';
+  const text = `Hello ${payroll.teacherName}, your salary slip for ${payroll.month} is ready. Net salary: ${money(payroll.netSalary)}. Open the app and go to My payslips to see it.`;
+  return `<a class="outline-button small-button call-link" target="_blank" rel="noopener" href="https://wa.me/${phone}?text=${encodeURIComponent(text)}">WhatsApp</a>`;
+}
+function bindExtras() {
+  if ($('#askLeave')) $('#askLeave').onclick = askLeave;
+  if ($('#addHoliday')) $('#addHoliday').onclick = addHoliday;
+  $$('.remove-holiday').forEach(b=>b.onclick=()=>{ if (confirm('Remove this holiday?')) saveHolidays((state.settings.holidays||[]).filter(h=>h.date!==b.dataset.date)); });
+  $$('.leave-review').forEach(b=>b.onclick=()=>reviewLeave(b.dataset.id,b.dataset.status));
+  $$('.set-timetable').forEach(b=>b.onclick=()=>editTimetable(b.dataset.id));
+}
+async function askLeave() {
+  const v = await formDialog({ eyebrow:'TIME OFF', title:'Ask for leave', fields:[
+    { name:'from', label:'First day', type:'date', value:todayInIndia(), required:true },
+    { name:'to', label:'Last day', type:'date', value:todayInIndia(), required:true },
+    { name:'reason', label:'Reason', type:'textarea', required:true, maxlength:200 } ], submit:'Send request' });
+  if (!v) return;
+  if (v.to < v.from) { notice('The last day cannot be before the first day.', 'error'); return; }
+  if (v.reason.length < 3) { notice('Write a short reason.', 'error'); return; }
+  const row = { teacherId:state.user.uid, teacherName:state.profile.name, from:v.from, to:v.to, reason:v.reason, status:'pending' };
+  if (state.preview) { state.leaves.unshift({ id:`demo-${Date.now()}`, ...row }); renderTeacher(); notice('Leave request sent (demo).','success'); return; }
+  try {
+    const ref = doc(collection(db,'leaveRequests'));
+    await commitBatch(batch=>{ batch.set(ref,{ ...row, createdAt:serverTimestamp() }); addAuditToBatch(batch,{action:'leave.requested',entityType:'leave request',entityId:ref.id,subjectUid:state.user.uid,summary:`Asked for leave from ${v.from} to ${v.to}.`}); });
+    await loadWorkspace(); notice('Leave request sent.','success');
+  } catch (e) { notice(friendlyError(e),'error'); }
+}
+async function reviewLeave(id, status) {
+  const leave = state.leaves.find(l=>l.id===id); if (!leave) return;
+  const v = await formDialog({ eyebrow:'LEAVE REQUEST', title:leave.teacherName, intro:`${leaveDates(leave)}. ${leave.reason}`, fields:[{ name:'reviewNote', label:'Note for the teacher (optional)', type:'textarea', maxlength:200 }], submit:status==='approved'?'Approve leave':'Decline leave' });
+  if (!v) return;
+  if (state.preview) { Object.assign(leave,{ status, reviewNote:v.reviewNote }); renderAdmin(); return; }
+  try {
+    await auditedUpdate('leaveRequests',id,{ status, reviewNote:v.reviewNote, reviewedAt:serverTimestamp(), reviewedBy:state.user.uid },{action:'leave.reviewed',entityType:'leave request',entityId:id,subjectUid:leave.teacherId,subjectName:leave.teacherName,summary:`${status==='approved'?'Approved':'Declined'} leave from ${leave.from} to ${leave.to}.`});
+    await loadWorkspace(); notice('Saved.','success');
+  } catch (e) { notice(friendlyError(e),'error'); }
+}
+async function saveHolidays(holidays) {
+  if (state.preview) { state.settings.holidays = holidays; renderAdmin(); return; }
+  try {
+    await auditedSet('settings','centre',{ holidays },{action:'centre.settings_updated',entityType:'centre settings',entityId:'centre',summary:'Updated the holiday list.'});
+    await loadWorkspace(); notice('Holiday list saved.','success');
+  } catch (e) { notice(friendlyError(e),'error'); }
+}
+async function addHoliday() {
+  const v = await formDialog({ eyebrow:'CENTRE CALENDAR', title:'Add holiday', fields:[{ name:'date', label:'Date', type:'date', value:todayInIndia(), required:true },{ name:'name', label:'Name of holiday', required:true, placeholder:'e.g. Republic Day' }], submit:'Add holiday' });
+  if (!v?.name) return;
+  await saveHolidays([...(state.settings.holidays||[]).filter(h=>h.date!==v.date&&h.date>=`${todayInIndia().slice(0,4)}-01-01`), { date:v.date, name:v.name.slice(0,60) }].sort((a,b)=>a.date.localeCompare(b.date)));
+}
+async function editTimetable(uid) {
+  const t = userById(uid); if (!t) return;
+  const v = await formDialog({ eyebrow:'WEEKLY TIMETABLE', title:t.name, intro:'Use 24-hour time, like 16:00-19:00. For two classes in a day write 09:00-11:00, 16:00-18:00. Leave a day empty if there is no class.', fields:DAY_NAMES.map((d,i)=>({ name:`d${i+1}`, label:d, value:t.timetable?.[i+1]||'', placeholder:'16:00-19:00' })), submit:'Save timetable' });
+  if (!v) return;
+  const timetable = {};
+  for (let i=1;i<=7;i++) {
+    if (parseSlots(v[`d${i}`]) === null) { notice(`Check the time for ${DAY_NAMES[i-1]}. Write it like 16:00-19:00.`,'error'); return; }
+    timetable[i] = v[`d${i}`];
+  }
+  if (state.preview) { t.timetable = timetable; renderAdmin(); return; }
+  try {
+    await auditedUpdate('users',uid,{ timetable, updatedAt:serverTimestamp(), updatedBy:state.user.uid },{action:'teacher.timetable_updated',entityType:'staff account',entityId:uid,subjectUid:uid,subjectName:t.name,summary:'Updated the weekly timetable.'});
+    await loadWorkspace(); notice('Timetable saved.','success');
+  } catch (e) { notice(friendlyError(e),'error'); }
+}
 
 function adjustmentFor(uid) {
   const row = state.payroll.find(p => p.month === state.month && p.teacherId === uid);
   return row ? { incentive:row.incentive||0, otherEarnings:row.otherEarnings||0, leaveWithoutPay:row.leaveWithoutPay||0, otherDeductions:row.otherDeductions||0 } : {};
 }
 function payrollValues(teacher, month=state.month, adjustments={}) {
-  return calculatePayroll({sessions:state.sessions,rate:teacher.rate||150,rateHistory:state.teacherRates.filter(r=>r.teacherId===teacher.uid),scheduledHours:teacher.defaultHours||3,shiftStart:teacher.shiftStart||'09:00',workDays:teacher.workDays||[1,2,3,4,5,6],month,...adjustments});
+  return calculatePayroll({sessions:state.sessions,teacherId:teacher.uid,timetable:teacher.timetable,rate:teacher.rate||150,rateHistory:state.teacherRates.filter(r=>r.teacherId===teacher.uid),scheduledHours:teacher.defaultHours||3,shiftStart:teacher.shiftStart||'09:00',workDays:teacher.workDays||[1,2,3,4,5,6],month,...adjustments});
 }
 function payrollRateSummary(value) {
   return (value.rateBreakdown||[]).map(r=>`${money(r.rate)}/h from ${esc(r.effectiveFrom)}`).join(' · ') || 'No approved class time';
@@ -565,7 +672,7 @@ function renderPayroll(teachers, isAdmin) {
   ${pending?`<div class="reminder amber-reminder"><span>!</span><div><b>${pending} submitted session${pending===1?'':'s'} still need review</b><p>Review them before finalising this month’s salary.</p></div><button class="table-action" data-jumpto="Approvals">Review now →</button></div>`:''}
   <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">SUMMARY</div><h2>${esc(payPeriod(state.month))}</h2></div><div class="row-actions"><button id="exportExcel" class="secondary">↓ Download monthly backup</button><button id="preparePayroll" class="primary" ${pending?'disabled title="Review pending sessions first"':''}>${state.payroll.some(p=>p.month===state.month&&p.status==='approved')?'Refresh drafts':'Save payroll drafts'}</button>${isAdmin?`<button id="approvePayroll" class="primary" ${pending?'disabled':''}>Review & approve</button>`:''}</div></div><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Regular</th><th>Extra classes</th><th>Gross earnings</th><th>Net salary</th><th>Status</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="7" class="empty-row">Approve teacher accounts to prepare payroll.</td></tr>'}</tbody></table></div><div class="table-note">Regular pay is based on approved time inside the teacher’s usual workday; late starts and early finishes reduce the counted time. Time outside the usual window is shown and excluded from regular pay. Approved extra classes are listed separately. Scheduled time is compared on days with a recorded regular class; missing days are not automatically treated as unpaid leave. Each class uses the rate effective on its date, and admin approval locks the month’s figures.</div></section>
   <section class="panel"><div class="panel-heading"><div><div class="eyebrow">REVIEW & ADJUST</div><h2>Salary details</h2><p class="muted">Add incentives or deductions from the payslip before approval.</p></div></div><div class="adjust-list">${editableRows||'<div class="empty-card">No active teachers yet.</div>'}</div></section>
-  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">PAYMENT TRACKER</div><h2>Approved salaries</h2></div></div>${state.payroll.filter(p=>p.month===state.month&&p.status==='approved').map(p=>{const t=userById(p.teacherId)||teachers.find(x=>x.uid===p.teacherId);const vpa=state.privateTeachers.find(x=>x.uid===p.teacherId)?.upiId||'';return `<div class="list-row"><span class="list-main"><b>${esc(t?.name||p.teacherName)}</b><small>${esc(vpa||'Add a teacher UPI ID in Team settings')}</small></span><strong>${money(p.netSalary)}</strong>${p.paid?`<span class="status paid">Paid</span><small>${esc(p.utr||'')}</small>`:`${isAdmin?`<button class="outline-button upi-button" data-id="${esc(p.teacherId)}">Pay by UPI</button><button class="table-action mark-paid" data-id="${esc(p.teacherId)}">Mark paid</button>`:'<span class="status approved">Approved</span>'}`}</div>`}).join('')||'<div class="empty-card">Approve the salary month to start payment tracking.</div>'}</section>`;
+  <section class="panel table-panel"><div class="panel-heading"><div><div class="eyebrow">PAYMENT TRACKER</div><h2>Approved salaries</h2></div></div>${state.payroll.filter(p=>p.month===state.month&&p.status==='approved').map(p=>{const t=userById(p.teacherId)||teachers.find(x=>x.uid===p.teacherId);const vpa=state.privateTeachers.find(x=>x.uid===p.teacherId)?.upiId||'';return `<div class="list-row"><span class="list-main"><b>${esc(t?.name||p.teacherName)}</b><small>${esc(vpa||'Add a teacher UPI ID in Team settings')}</small></span><strong>${money(p.netSalary)}</strong>${isAdmin?whatsappHtml(p,t):''}${p.paid?`<span class="status paid">Paid</span><small>${esc(p.utr||'')}</small>`:`${isAdmin?`<button class="outline-button upi-button" data-id="${esc(p.teacherId)}">Pay by UPI</button><button class="table-action mark-paid" data-id="${esc(p.teacherId)}">Mark paid</button>`:'<span class="status approved">Approved</span>'}`}</div>`}).join('')||'<div class="empty-card">Approve the salary month to start payment tracking.</div>'}</section>`;
 }
 function renderSettings(isAdmin) {
   return `<div class="page-head"><div><div class="eyebrow">CENTRE PREFERENCES</div><h1>Settings</h1><p class="muted">Centre details, class names and payroll backup.</p></div></div><div class="settings-grid"><section class="panel"><div class="eyebrow">CENTRE</div><h2>Centre details</h2><form id="centreForm" class="form-stack"><label>Centre name<input name="centreName" value="${esc(state.settings.centreName||CENTRE_DEFAULT.name)}"></label><label>Address on salary slips<input name="centreAddress" value="${esc(state.settings.centreAddress??CENTRE_DEFAULT.address)}"></label><label>Phone on slips<input name="centrePhone" value="${esc(state.settings.centrePhone??CENTRE_DEFAULT.phone)}"></label><label>Email on slips<input name="centreEmail" type="email" value="${esc(state.settings.centreEmail??CENTRE_DEFAULT.email)}"></label><label>Default hourly rate<input name="defaultRate" type="number" min="1" value="${Number(state.settings.defaultRate||150)}"></label><label>Class names<textarea name="classLevels" rows="7" maxlength="1000" placeholder="One class name per line">${esc(classLevels().join('\n'))}</textarea><small class="field-hint">Teachers will see these in the regular class dropdown.</small></label><label>Subject names<textarea name="subjects" rows="7" maxlength="1000" placeholder="One subject per line">${esc(subjectList().join('\n'))}</textarea><small class="field-hint">Teachers will see these in the subject dropdown.</small></label><button class="primary" ${isAdmin?'':'disabled'}>Save settings</button></form></section><section class="panel"><div class="eyebrow">ACCESS</div><h2>Admin login</h2><p class="muted">Admin email: ${esc(state.profile.email)}. Change it through Firebase account security so the new address is verified.</p><p class="small">Only this admin role can approve teacher access, class hours, salaries and UPI payments.</p></section><section class="panel"><div class="eyebrow">SAFETY COPY</div><h2>Monthly backup</h2><p class="muted">${state.settings.lastBackupAt?`Last downloaded ${dateLabel(state.settings.lastBackupAt,{year:'numeric'})}.`:'No backup downloaded yet.'} Save a copy of payroll and session records to your device each month.</p><button id="settingsExport" class="secondary">Download this month’s backup</button></section></div><div class="build-foot">Currency: Indian rupees · Time zone: India Standard Time · Version 1.0</div>`;
@@ -618,6 +725,7 @@ async function deleteTeacher(uid) {
     await Promise.all([...sess.docs, ...pay.docs, ...corr.docs].map(d => deleteDoc(d.ref)));
     await deleteDoc(doc(db, 'activeSessions', uid)).catch(() => {});
     await deleteDoc(doc(db, 'teacherPrivate', uid)).catch(() => {});
+    await getDocs(query(collection(db, 'leaveRequests'), where('teacherId', '==', uid))).then(r => Promise.all(r.docs.map(d => deleteDoc(d.ref)))).catch(() => {});
     await deleteDoc(doc(db, 'users', uid));
     await loadWorkspace(); notice(`${t.name} deleted. Their login still exists in Firebase Authentication. Delete it there if you want it gone.`, 'success');
   } catch (e) { notice(friendlyError(e), 'error'); }
@@ -746,31 +854,31 @@ function liveHtml(isAdmin) {
   return `<section class="panel live-panel"><div class="panel-heading"><div><div class="eyebrow">RIGHT NOW</div><h2>Classes in progress</h2></div></div>${rows}</section>`;
 }
 function flagHtml(s, person, mins) {
-  const usual = Number(person?.defaultHours || 3) * 60; const bits = [];
-  if (s.sessionType === 'regular' && mins > usual + 15) bits.push(`<small class="table-alert">${durationLabel(mins - usual)} over usual</small>`);
+  const bits = [];
+  if (s.sessionType === 'regular') { const day = slotMinutes(slotsFor(istDay(s.startedAt), scheduleOf(person))), outside = paidMinutes(s) - timetableMinutes(s, scheduleOf(person)); if (!day) bits.push('<small class="table-alert">No class in timetable that day</small>'); else if (outside > 0) bits.push(`<small class="table-alert">${durationLabel(outside)} outside timetable</small>`); }
   if (s.sessionType === 'extra') bits.push('<small class="table-sub">Extra hours: check the note</small>');
   if (s.timeEdited) bits.push('<small class="table-alert">Time entered by teacher</small>');
   if (s.closedByAdmin) bits.push(`<small class="table-alert">Closed by admin${s.adminNote?': '+esc(s.adminNote):''}</small>`);
   return bits.join('');
 }
 function withinUsual(s) {
-  const t = userById(s.teacherId); const mins = sessionMinutesSafe(s);
-  return s.sessionType === 'regular' && !s.closedByAdmin && mins > 0 && mins <= Number(t?.defaultHours || 3) * 60 + 15;
+  const mins = paidMinutes(s);
+  return s.sessionType === 'regular' && !s.closedByAdmin && mins > 0 && timetableMinutes(s, scheduleOf(userById(s.teacherId))) >= mins;
 }
 function bulkHtml(pending) {
   const ok = pending.filter(withinUsual);
   if (!pending.length) return '';
-  return `<div class="row-actions">${ok.length?`<button class="outline-button approve-bulk" data-ids="${esc(ok.map(s=>s.id).join(','))}" data-label="${ok.length} regular session(s) within each teacher’s usual hours">Approve ${ok.length} within usual hours</button>`:''}<button class="outline-button approve-bulk" data-ids="${esc(pending.map(s=>s.id).join(','))}" data-label="ALL ${pending.length} waiting session(s), including extra classes and long ones">Approve all ${pending.length}</button></div>`;
+  return `<div class="row-actions">${ok.length?`<button class="outline-button approve-bulk" data-ids="${esc(ok.map(s=>s.id).join(','))}" data-label="${ok.length} regular session(s) inside each teacher’s timetable">Approve ${ok.length} within timetable</button>`:''}<button class="outline-button approve-bulk" data-ids="${esc(pending.map(s=>s.id).join(','))}" data-label="ALL ${pending.length} waiting session(s), including extra classes and long ones">Approve all ${pending.length}</button></div>`;
 }
 async function approveMany(ids, label) {
   if (!ids.length) return;
   const v = await formDialog({eyebrow:'BULK REVIEW',title:'Approve sessions',intro:`${label}. This note will appear in each teacher’s session history.`,fields:[{name:'reviewNote',label:'Approval note',type:'textarea',required:true,placeholder:'e.g. Checked against the class schedule'}],submit:'Approve selected sessions'});
   if (!v?.reviewNote) return;
-  if (state.preview) { ids.forEach(id => { const x = state.sessions.find(q=>q.id===id); if (x) { x.status = 'approved'; x.reviewNote = v.reviewNote;state.auditLogs.unshift({id:`demo-${Date.now()}-${id}`,action:'session.approved',entityType:'class session',entityId:id,actorUid:state.user.uid,actorName:state.profile.name,actorRole:state.profile.role,subjectUid:x.teacherId,subjectName:x.teacherName,summary:`Approved class session. ${v.reviewNote}`,createdAt:new Date()}); } }); renderAdmin(); notice('Approved with note (demo).', 'success'); return; }
+  if (state.preview) { ids.forEach(id => { const x = state.sessions.find(q=>q.id===id); if (x) { x.status = 'approved'; x.reviewNote = v.reviewNote; x.paidMinutes = paidMinutes(x);state.auditLogs.unshift({id:`demo-${Date.now()}-${id}`,action:'session.approved',entityType:'class session',entityId:id,actorUid:state.user.uid,actorName:state.profile.name,actorRole:state.profile.role,subjectUid:x.teacherId,subjectName:x.teacherName,summary:`Approved class session. ${v.reviewNote}`,createdAt:new Date()}); } }); renderAdmin(); notice('Approved with note (demo).', 'success'); return; }
   try {
     for (let i = 0; i < ids.length; i += 200) {
       const part = ids.slice(i, i + 200);
-       await commitBatch(b => part.forEach(id => {const session=state.sessions.find(s=>s.id===id);b.update(doc(db,'sessions',id),{ status:'approved', reviewedAt:serverTimestamp(), reviewedBy:state.user.uid, reviewNote:v.reviewNote });addAuditToBatch(b,{action:'session.approved',entityType:'class session',entityId:id,subjectUid:session?.teacherId,subjectName:session?.teacherName,summary:`Approved class session with note: ${v.reviewNote}`,details:{paidMinutes:session?paidMinutes(session):0,sessionType:session?.sessionType||''}});}));
+       await commitBatch(b => part.forEach(id => {const session=state.sessions.find(s=>s.id===id);b.update(doc(db,'sessions',id),{ status:'approved', reviewedAt:serverTimestamp(), reviewedBy:state.user.uid, reviewNote:v.reviewNote, ...(session?{paidMinutes:paidMinutes(session)}:{}) });addAuditToBatch(b,{action:'session.approved',entityType:'class session',entityId:id,subjectUid:session?.teacherId,subjectName:session?.teacherName,summary:`Approved class session with note: ${v.reviewNote}`,details:{paidMinutes:session?paidMinutes(session):0,sessionType:session?.sessionType||''}});}));
     }
     await loadWorkspace(); notice(`${ids.length} session(s) approved.`, 'success');
   } catch(e){ notice(friendlyError(e),'error'); }
@@ -962,12 +1070,12 @@ function setupDemo(role) {
   state.preview=true;state.tab=role==='admin'?'Overview':'My hours';state.month=currentMonth();
   state.profile={uid:'demo-'+role,name:role==='admin'?'Centre Admin':'Sample Teacher One',email:`${role}@demo.tuitionos`,role,active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics'};
   state.user={uid:state.profile.uid};state.settings={centreName:CENTRE_DEFAULT.name,defaultRate:150};
-  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Sample Teacher One',sessionType:type,classLevel:type==='regular'?'8th class':'',status,subject:'Mathematics',note:type==='extra'?'Extra revision class':'',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),});
+  const t0=Date.now(); const mk=(id,days,hours,type,status='approved')=>({id,teacherId:'demo-teacher',teacherName:'Sample Teacher One',sessionType:type,classLevel:type==='regular'?'8th class':'',status,subject:'Mathematics',note:type==='extra'?'Extra revision class':'',startedAt:new Date(t0-days*86400000-hours*3600000),endedAt:new Date(t0-days*86400000),...(status==='approved'?{paidMinutes:hours*60}:{})});
   state.sessions=[mk('s1',1,3,'regular'),mk('s2',2,2.5,'regular'),mk('s3',3,1.5,'extra'),mk('s4',4,3,'regular'),mk('s5',0,2,'extra','pending')];
   state.users=[{uid:'demo-teacher',name:'Sample Teacher One',email:'teacher.one@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'09:00',department:'Mathematics',employeeId:'ICFLB-002'},{uid:'demo-teacher-2',name:'Sample Teacher Two',email:'teacher.two@example.test',role:'teacher',active:true,rate:150,defaultHours:3,shiftStart:'10:00',department:'Science',employeeId:'ICFLB-003'}];
-  state.privateTeachers=[{uid:'demo-teacher',upiId:'teacher.one@upi'},{uid:'demo-teacher-2',upiId:'teacher.two@upi'}];
+  state.privateTeachers=[{uid:'demo-teacher',phone:'9000000000',upiId:'teacher.one@upi'},{uid:'demo-teacher-2',upiId:'teacher.two@upi'}];
   state.live=role==='admin'?[{teacherId:'demo-teacher-2',teacherName:'Sample Teacher Two',sessionId:'live-demo',sessionType:'regular',classLevel:'10th class',subject:'Science',startedAt:new Date(t0-250*60000),note:'Science'}]:null;
-  state.corrections=[];state.payroll=[];state.auditLogs=[];state.teacherRates=[];
+  state.corrections=[];state.payroll=[];state.auditLogs=[];state.teacherRates=[];state.leaves=[];
 }
 
 if (!isFirebaseConfigured) renderConnect();

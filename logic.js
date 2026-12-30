@@ -33,6 +33,42 @@ export function paidMinutes(session) {
   return Math.round(sessionMinutes(session) / 30) * 30;
 }
 
+// ---------- Weekly timetable ----------
+// Days are '1' (Monday) to '7' (Sunday). Each value looks like "16:00-19:00, 20:00-21:00".
+const toMinutes = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+export function parseSlots(text) {
+  const parts = String(text || '').split(',').map(x => x.trim()).filter(Boolean);
+  const slots = [];
+  for (const part of parts) {
+    const m = part.match(/^([01]?\d|2[0-3]):([0-5]\d)\s*(?:-|–|to)\s*([01]?\d|2[0-3]):([0-5]\d)$/i);
+    if (!m) return null;
+    const slot = [toMinutes(`${m[1]}:${m[2]}`), toMinutes(`${m[3]}:${m[4]}`)];
+    if (slot[1] <= slot[0]) return null;
+    slots.push(slot);
+  }
+  slots.sort((a, b) => a[0] - b[0]);
+  return slots.some((s, i) => i && s[0] < slots[i - 1][1]) ? null : slots;
+}
+export const weekdayOf = day => new Date(`${day}T12:00:00+05:30`).getUTCDay() || 7;
+// Class times for one date. Teachers without a timetable keep the old "start time + hours" setting.
+export function slotsFor(day, { timetable, shiftStart = '09:00', scheduledHours = 3, workDays = [1,2,3,4,5,6] } = {}) {
+  const weekday = weekdayOf(day);
+  if (timetable && Object.values(timetable).some(v => String(v || '').trim())) return parseSlots(timetable[weekday]) || [];
+  if (!workDays.includes(weekday)) return [];
+  const start = toMinutes(/^\d{2}:\d{2}$/.test(shiftStart) ? shiftStart : '09:00');
+  const length = Math.max(0, Number(scheduledHours) || 0) * 60;
+  return length ? [[start, start + length]] : [];
+}
+export const slotMinutes = slots => slots.reduce((sum, [a, b]) => sum + b - a, 0);
+const slotTimes = (day, slots) => { const midnight = new Date(`${day}T00:00:00+05:30`).getTime(); return slots.map(([a, b]) => [midnight + a * 60000, midnight + b * 60000]); };
+// Minutes of a class that fall inside the timetable, to the nearest 30 minutes.
+export function timetableMinutes(session, schedule) {
+  const day = istDay(session.startedAt);
+  const start = getTime(session.startedAt)?.getTime(), end = getTime(session.endedAt)?.getTime();
+  const overlap = slotTimes(day, slotsFor(day, schedule)).reduce((sum, [a, b]) => sum + Math.max(0, Math.min(end, b) - Math.max(start, a)), 0) / 60000;
+  return Math.round(overlap / 30) * 30;
+}
+
 export function rateForSession(session, rateHistory = [], fallbackRate = 150) {
   const day = istDay(session.startedAt);
   const history = [...rateHistory]
@@ -46,14 +82,14 @@ export function rateForSession(session, rateHistory = [], fallbackRate = 150) {
   return current || { rate: Math.max(0, Math.round(Number(fallbackRate) || 0)), effectiveFrom: history[0]?.effectiveFrom || 'before recorded rate changes' };
 }
 
-export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], scheduledHours = 3, shiftStart = '09:00', workDays = [1,2,3,4,5,6], incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
-  const approved = sessions.filter(s => s.status === 'approved' && istMonth(s.startedAt) === month);
+export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], scheduledHours = 3, shiftStart = '09:00', workDays = [1,2,3,4,5,6], timetable, teacherId, incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
+  const approved = sessions.filter(s => (!teacherId || s.teacherId === teacherId) && s.status === 'approved' && istMonth(s.startedAt) === month);
   const regular = approved.filter(s => s.sessionType === 'regular');
   const extra = approved.filter(s => s.sessionType === 'extra');
   const workedRegularMinutes = regular.reduce((sum, s) => sum + paidMinutes(s), 0);
   const extraMinutes = extra.reduce((sum, s) => sum + paidMinutes(s), 0);
   const roundedRate = Math.max(0, Math.round(Number(rate) || 0));
-  const scheduledMinutesPerDay = Math.max(0, Number(scheduledHours) || 0) * 60;
+  const schedule = { timetable, shiftStart, scheduledHours, workDays };
   const regularByDay = new Map();
   regular.forEach(s => {
     const day = istDay(s.startedAt);
@@ -77,34 +113,30 @@ export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], 
     if (type === 'regular') basicPaise += minutes * Number(selected.rate) * 100 / 60;
     else extraPaise += minutes * Number(selected.rate) * 100 / 60;
   };
+  let scheduledMinutes = 0;
   for (const [day, daySessions] of regularByDay) {
-    const weekday = new Date(`${day}T12:00:00+05:30`).getDay();
-    const isScheduledDay = workDays.includes(weekday);
-    const plannedMinutes = isScheduledDay ? scheduledMinutesPerDay : 0;
-    let remaining = plannedMinutes;
+    const slots = slotsFor(day, schedule);
+    scheduledMinutes += slotMinutes(slots);
+    let remaining = slotMinutes(slots);
     daySessions.sort((a, b) => getTime(a.startedAt) - getTime(b.startedAt));
-    const plannedStart = new Date(`${day}T${/^\d{2}:\d{2}$/.test(shiftStart) ? shiftStart : '09:00'}:00+05:30`);
-    const plannedEnd = new Date(plannedStart.getTime() + plannedMinutes * 60000);
-    const firstStart = Math.min(...daySessions.map(s => getTime(s.startedAt)?.getTime() || plannedStart.getTime()));
-    const lastEnd = Math.max(...daySessions.map(s => getTime(s.endedAt)?.getTime() || plannedEnd.getTime()));
-    if(isScheduledDay){
-      lateStartMinutes += Math.max(0, Math.round((firstStart - plannedStart.getTime()) / 60000));
-      earlyFinishMinutes += Math.max(0, Math.round((plannedEnd.getTime() - lastEnd) / 60000));
+    for (const [from, to] of slotTimes(day, slots)) {
+      const inside = daySessions.filter(s => getTime(s.startedAt) < to && getTime(s.endedAt) > from);
+      if (!inside.length) continue;
+      lateStartMinutes += Math.max(0, Math.round((Math.min(...inside.map(s => getTime(s.startedAt).getTime())) - from) / 60000));
+      earlyFinishMinutes += Math.max(0, Math.round((to - Math.max(...inside.map(s => getTime(s.endedAt).getTime()))) / 60000));
     }
     for (const session of daySessions) {
       const minutes = paidMinutes(session);
-      const start = getTime(session.startedAt)?.getTime() || plannedStart.getTime();
-      const end = getTime(session.endedAt)?.getTime() || start;
-      const overlap = Math.max(0, Math.min(end, plannedEnd.getTime()) - Math.max(start, plannedStart.getTime())) / 60000;
-      const counted = Math.min(minutes, Math.floor(overlap), remaining);
+      // Hours the admin approved are paid in full. Older records without them stay limited to the timetable.
+      const confirmed = session.paidMinutes != null;
+      const counted = confirmed ? minutes : Math.max(0, Math.min(minutes, timetableMinutes(session, schedule), remaining));
       regularMinutes += counted;
       overScheduleMinutes += minutes - counted;
-      remaining -= counted;
+      remaining = Math.max(0, remaining - counted);
       addRateMinutes(session, counted, 'regular');
     }
   }
   extra.forEach(session => addRateMinutes(session, paidMinutes(session), 'extra'));
-  const scheduledMinutes = [...regularByDay.keys()].filter(day => workDays.includes(new Date(`${day}T12:00:00+05:30`).getDay())).length * scheduledMinutesPerDay;
   const regularHours = Math.round(regularMinutes / 60 * 100) / 100;
   const extraHours = Math.round(extraMinutes / 60 * 100) / 100;
   const basicSalary = Math.round(basicPaise / 100);
