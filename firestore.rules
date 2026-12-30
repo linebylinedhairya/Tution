@@ -33,7 +33,8 @@ service cloud.firestore {
     match /activeSessions/{uid} {
       allow read: if isAdmin() || isAccountant() || (isTeacher() && request.auth.uid == uid);
       allow create: if isTeacher() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','classLevel','note','startedAt','backdated'])
+        && request.resource.data.keys().hasOnly(['teacherId','teacherName','sessionId','sessionType','classLevel','subject','note','startedAt','backdated'])
+        && (!('subject' in request.resource.data) || (request.resource.data.subject is string && request.resource.data.subject.size() <= 40))
         && request.resource.data.teacherId == uid
         && request.resource.data.sessionId is string
         && request.resource.data.sessionType in ['regular','extra']
@@ -68,7 +69,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId))
         && !existsAfter(/databases/$(database)/documents/activeSessions/$(request.resource.data.teacherId));
       allow create: if isTeacher()
-        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','classLevel','note','startedAt','endedAt','status','submittedAt','timeEdited'])
+        && request.resource.data.keys().hasOnly(['id','teacherId','teacherName','sessionType','classLevel','subject','note','startedAt','endedAt','status','submittedAt','timeEdited'])
+        && request.resource.data.get('subject','') == get(/databases/$(database)/documents/activeSessions/$(request.auth.uid)).data.get('subject','')
         && request.resource.data.id == sessionId
         && request.resource.data.teacherId == request.auth.uid
         && request.resource.data.status == 'pending'

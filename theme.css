@@ -1,0 +1,139 @@
+html[data-theme="dark"]{color-scheme:dark;--ink:#e8ecf5;--muted:#9aa6bd;--line:#2a3348;--surface:#171e2e;--canvas:#0f1420;--blue:#6478f0;--blue-dark:#5366e0;--blue-soft:#232b52;--green:#3fbfa3;--green-soft:#15352f;--orange:#e0a057;--orange-soft:#3a2c18;--red:#ee7d8c;--red-soft:#3d2028;--shadow:0 14px 44px rgba(0,0,0,.35)}
+html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea,html[data-theme="dark"] dialog{background:#171e2e;color:#e8ecf5;border-color:#303a52}
+html[data-theme="dark"] .spinner{border:2px solid #353d50}
+html[data-theme="dark"] .eyebrow{color:#a4abb7}
+html[data-theme="dark"] .secondary{background:#222938;color:#d2d8e2}
+html[data-theme="dark"] .secondary:hover{background:#262e3f}
+html[data-theme="dark"] .outline-button{border:1px solid #353d50;background:#1a1f2b;color:#cad1dd}
+html[data-theme="dark"] .outline-button:hover{border-color:#353d50;background:#1c222e}
+html[data-theme="dark"] .quiet-button{background:#1a1f2b;color:#c5ccd8}
+html[data-theme="dark"] .login-shell{background:#1a1f2b}
+html[data-theme="dark"] .login-art{background:linear-gradient(150deg,#222f75,#4559dc 56%,#1e2443)}
+html[data-theme="dark"] .login-art:before,html[data-theme="dark"] .login-art:after{border:1px solid #353d5024}
+html[data-theme="dark"] .login-art .brand-mark{background:#1a1f2b20}
+html[data-theme="dark"] .role-switch{background:#212735}
+html[data-theme="dark"] .role-switch button.selected{background:#1a1f2b}
+html[data-theme="dark"] .form-stack label,html[data-theme="dark"] .field-label{color:#c5cbd6}
+html[data-theme="dark"] .form-stack input,html[data-theme="dark"] .field-label input,html[data-theme="dark"] .field-label select,html[data-theme="dark"] .month-picker input,html[data-theme="dark"] .adjust-grid input{border:1px solid #353d50;background:#1a1f2b}
+html[data-theme="dark"] .form-stack input:focus,html[data-theme="dark"] .field-label input:focus,html[data-theme="dark"] .field-label select:focus,html[data-theme="dark"] .adjust-grid input:focus{border-color:#353d50}
+html[data-theme="dark"] .signup-separator{color:#98a0b0}
+html[data-theme="dark"] .login-legal{color:#949cab}
+html[data-theme="dark"] .connect,html[data-theme="dark"] .pending-shell{background:radial-gradient(ellipse at 50% 10%,#1e2543,transparent 44%),var(--canvas)}
+html[data-theme="dark"] .connect-card,html[data-theme="dark"] .pending-card{background:#1a1f2b}
+html[data-theme="dark"] .setup-note{background:#1e2431}
+html[data-theme="dark"] .setup-note code{background:#222938}
+html[data-theme="dark"] .profile-chip{background:#1e2431}
+html[data-theme="dark"] .pill{background:#222938;color:#bcc2cc}
+html[data-theme="dark"] .pill.soft{color:#969dd8}
+html[data-theme="dark"] .sidebar{background:#1a1f2b}
+html[data-theme="dark"] .centre-chip{background:#1e2431;color:#b5bbc5;border:1px solid #353d50}
+html[data-theme="dark"] .nav-item{color:#b1b7c1}
+html[data-theme="dark"] .nav-item:hover{background:#1e2431}
+html[data-theme="dark"] .avatar{background:#1e2543;color:#8691db}
+html[data-theme="dark"] .signout{color:#a4aeba}
+html[data-theme="dark"] .signout:hover{background:#1e2431}
+html[data-theme="dark"] .panel{background:#1a1f2b}
+html[data-theme="dark"] th{color:#9da5b3}
+html[data-theme="dark"] td{border-bottom:1px solid #353d50;color:#c7ced8}
+html[data-theme="dark"] .empty-row{color:#9da5b3}
+html[data-theme="dark"] .table-note{color:#9ea5b0}
+html[data-theme="dark"] .teacher-cell small{color:#9ea4b2}
+html[data-theme="dark"] .status{background:#222938;color:#adb3be}
+html[data-theme="dark"] .status.paid{background:#1e3243;color:#a4cbe5}
+html[data-theme="dark"] .type-pill{background:#1e2443;color:#8d96d7}
+html[data-theme="dark"] .type-pill.extra{background:#43301e;color:#e7c097}
+html[data-theme="dark"] .reminder{background:#43371e;border:1px solid #353d50;color:#e9d6bb}
+html[data-theme="dark"] .reminder-icon{background:#43361e}
+html[data-theme="dark"] .reminder p{color:#d6c4ab}
+html[data-theme="dark"] .amber-reminder>span{background:#43361e;color:#eccb9d}
+html[data-theme="dark"] .timer-panel{background:linear-gradient(140deg,#1a1f2b,#1c212d)}
+html[data-theme="dark"] .live-dot{background:#3d4963}
+html[data-theme="dark"] .timer-icon{background:#1e2343}
+html[data-theme="dark"] .optional{color:#98a0b0}
+html[data-theme="dark"] .tip-box{background:#1e2431}
+html[data-theme="dark"] .tip-box p{color:#b1b7c1}
+html[data-theme="dark"] .quiet{color:#99a1af}
+html[data-theme="dark"] .list-row{border-bottom:1px solid #353d50}
+html[data-theme="dark"] .metric-card{background:#1a1f2b}
+html[data-theme="dark"] .metric-card small{color:#a4abb7}
+html[data-theme="dark"] .metric-card>span:last-child{color:#9aa2ae}
+html[data-theme="dark"] .metric-icon.purple{color:#9388d9;background:#241e43}
+html[data-theme="dark"] .metric-icon.blue{color:#8899dc;background:#1e2643}
+html[data-theme="dark"] .metric-icon.orange{color:#e7c099;background:#43321e}
+html[data-theme="dark"] .metric-icon.green{color:#b9f2e7;background:#252c3d}
+html[data-theme="dark"] .empty-card{color:#99a1af}
+html[data-theme="dark"] .payroll-mini,html[data-theme="dark"] .quiet-total{border-bottom:1px solid #353d50}
+html[data-theme="dark"] .quiet-total{color:#b5bbc6}
+html[data-theme="dark"] .payroll-status-bar{color:#a7aeba}
+html[data-theme="dark"] .month-picker{color:#a9b0bb}
+html[data-theme="dark"] .adjust-card{border:1px solid #353d50}
+html[data-theme="dark"] .adjust-grid label{color:#a3abb7}
+html[data-theme="dark"] .adjust-grid input:disabled{background:#1f2533;color:#a2a9b5}
+html[data-theme="dark"] .adjust-foot{border-top:1px solid #353d50}
+html[data-theme="dark"] .request-row{border-top:1px solid #353d50}
+html[data-theme="dark"] .request-role{border:1px solid #353d50;color:#bbc2ce;background:#171e2e}
+html[data-theme="dark"] .build-foot{color:#99a1af}
+html[data-theme="dark"] .demo-banner button{background:#1a1f2b1e}
+html[data-theme="dark"] .dialog-close button{background:#222938;color:#bdc3cf}
+html[data-theme="dark"] .payee-card{background:#1e2431}
+html[data-theme="dark"] .net-salary{background:#1e2343;border:1px solid #353d50;color:#9ba6e2}
+html[data-theme="dark"] .words{color:#bbc1ca}
+@media(max-width:760px){html[data-theme="dark"] .mobile-header{background:#1a1f2b}
+html[data-theme="dark"] .mobile-nav{background:#1a1f2b}
+}
+html[data-theme="dark"] .form-dialog select{border:1px solid #353d50;background:#1a1f2b}
+html[data-theme="dark"] .day-picks legend{color:#c5cbd6}
+html[data-theme="dark"] .day-pick span{border:1px solid #353d50;color:#c5cbd6;background:#1a1f2b}
+html[data-theme="dark"] .day-pick input:checked+span{border-color:#353d50}
+html[data-theme="dark"] .section-icon{background:#1e2543;color:#8492df}
+html[data-theme="dark"] .section-icon.green{background:linear-gradient(145deg,#252c3d,#2d3549);color:#b7f3e7}
+html[data-theme="dark"] .section-icon.blue{background:#1e2643;color:#8a98db}
+html[data-theme="dark"] .section-icon.purple{background:#241e43;color:#9388d8}
+html[data-theme="dark"] .section-icon.amber{background:#43331e;color:#e7c099}
+html[data-theme="dark"] .form-dialog textarea,html[data-theme="dark"] .form-stack textarea{border:1px solid #353d50;background:#1a1f2b}
+html[data-theme="dark"] .form-dialog textarea:focus,html[data-theme="dark"] .form-stack textarea:focus{border-color:#353d50}
+html[data-theme="dark"] .payroll-review-list{background:#1c212d}
+html[data-theme="dark"] .payroll-review-row{border-bottom:1px solid #353d50}
+html[data-theme="dark"] .payroll-review-row em{color:#edcfa7}
+html[data-theme="dark"] .payroll-review-total{border-top:1px solid #353d50}
+html[data-theme="dark"] .payroll-review-total strong{color:#b7f3e7}
+html[data-theme="dark"] .backup-current{background:#222837;border-color:#353d50;color:#bfeadf}
+html[data-theme="dark"] .backup-current .reminder-icon{background:#293143;color:#b7f3e7}
+html[data-theme="dark"] .terms-panel{border-color:#353d50}
+html[data-theme="dark"] .terms-list li{color:#d8dfea}
+html[data-theme="dark"] .audit-mark{background:#1e2643;color:#8a98db}
+html[data-theme="dark"] .audit-mark.admin-mark{background:#432e1e;color:#e9c4a0}
+html[data-theme="dark"] .audit-mark.teacher-mark{background:#252c3d;color:#b7f3e7}
+html[data-theme="dark"] .audit-main p{color:#c5cbd6}
+html[data-theme="dark"] #installBar{background:#1a1f2b}
+html[data-theme="dark"] #installBar .ib-x{background:#222938;color:#bdc3cf}
+html[data-theme="dark"] .user-mini[role=button]:hover{background:#1e2431}
+html[data-theme="dark"] .brand-logo{background:#1a1f2b}
+
+/* Language and light/dark controls */
+#prefs{position:fixed;right:14px;bottom:14px;z-index:60;display:flex;gap:6px;padding:6px;border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:0 8px 24px #0003}
+#prefs select,#prefs button{width:auto;min-width:0;margin:0;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}
+@media (max-width:800px){#prefs{bottom:84px;right:8px}}
+@media print{#prefs{display:none!important}}
+
+/* Colourful dropdown lists (supported browsers; others show the normal list) */
+@supports (appearance:base-select){
+  select,select::picker(select){appearance:base-select}
+  select::picker(select){background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:8px 12px;box-shadow:0 18px 44px #0004;max-height:320px}
+  select option{--c:#4458db;padding:9px 12px;border-radius:10px;border-left:4px solid var(--c);margin:3px 0;background:transparent;color:var(--ink);cursor:pointer;transition:transform .15s,background .15s,box-shadow .15s}
+  select option:nth-of-type(6n+2){--c:#0f9d77}select option:nth-of-type(6n+3){--c:#d9781e}select option:nth-of-type(6n+4){--c:#c9457a}select option:nth-of-type(6n+5){--c:#8b4fd6}select option:nth-of-type(6n){--c:#0d8fb8}
+  select option:hover,select option:focus-visible{background:var(--c);color:#fff;transform:translateX(6px) scale(1.03);box-shadow:0 8px 18px #0003}
+}
+
+/* Pop-out on hover */
+.metric-card{border-top:4px solid var(--pop,#4458db)}
+.metric-card:nth-child(4n+1),.panel:nth-of-type(4n+1){--pop:#8b4fd6}.metric-card:nth-child(4n+2),.panel:nth-of-type(4n+2){--pop:#4458db}
+.metric-card:nth-child(4n+3),.panel:nth-of-type(4n+3){--pop:#d9781e}.metric-card:nth-child(4n),.panel:nth-of-type(4n){--pop:#0f9d77}
+@media (hover:hover) and (prefers-reduced-motion:no-preference){
+  .metric-card,.panel,.list-row,.request-row,.adjust-card,.nav-item,.primary,.secondary,.danger,.outline-button,.table-action,.quiet-button,.mini-approve,.mini-reject,.role-switch button,.stats-row>div,.tip-box{transition:transform .18s ease,box-shadow .18s ease}
+  .metric-card:hover,.stats-row>div:hover{transform:translateY(-6px) scale(1.03);box-shadow:0 18px 34px color-mix(in srgb,var(--pop,#4458db) 35%,transparent)}
+  .panel:hover{transform:translateY(-3px);box-shadow:0 16px 38px color-mix(in srgb,var(--pop,#4458db) 24%,transparent)}
+  .list-row:hover,.request-row:hover,.adjust-card:hover,.tip-box:hover{transform:translateY(-2px) scale(1.01);box-shadow:0 10px 24px #4458db33}
+  .primary:hover:not(:disabled),.secondary:hover,.danger:hover,.outline-button:hover,.table-action:hover,.quiet-button:hover,.mini-approve:hover,.mini-reject:hover,.role-switch button:hover{transform:translateY(-3px) scale(1.04);box-shadow:0 10px 20px #4458db40}
+  .nav-item:hover{transform:translateX(5px) scale(1.04);box-shadow:0 8px 18px #8b4fd640}
+}
