@@ -99,7 +99,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId))
         && get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.teacherId == request.auth.uid
         && request.resource.data.createdAt == request.time;
-      allow read: if isAdmin() || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow read: if isAdmin() || isAccountant() || (isTeacher() && resource.data.teacherId == request.auth.uid);
       allow update, delete: if isAdmin();
     }
 
@@ -153,6 +153,8 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && (isAdmin()
           || (isAccountant() && request.resource.data.action in ['payroll.draft_saved','payroll.exported','backup.downloaded'])
+          || (isAccountant() && request.resource.data.subjectUid == request.auth.uid
+            && request.resource.data.action in ['auth.sign_in','auth.sign_out','security.password_reset_requested','terms.acknowledged'])
           || (isTeacher() && request.resource.data.subjectUid == request.auth.uid
             && request.resource.data.action in ['auth.sign_in','auth.sign_out','security.password_reset_requested','terms.acknowledged','session.started','session.submitted','correction.requested','payslip.viewed']));
       allow update, delete: if false;

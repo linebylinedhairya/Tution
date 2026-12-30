@@ -927,7 +927,9 @@ function exportWorkbook(month) {
   if(!window.XLSX){
     const header=Object.keys(built.sheet1.cells).filter(a=>/^[A-Z]1$/.test(a)).map(a=>built.sheet1.cells[a].v);
     const data=[header];rows.forEach((_,i)=>data.push(header.map((_,c)=>{const cell=built.sheet1.cells[String.fromCharCode(65+c)+(i+2)];return cell?.z?.includes('yy')?dmy(new Date(Math.round((cell.v-25569)*86400000)).toISOString().slice(0,10)):cell?.v??''})));
-    const csv=r=>r.map(row=>row.map(c=>`"${String(c??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+    // Text starting like a formula gets a leading apostrophe so spreadsheets show it as text.
+    const safe=c=>typeof c==='string'&&/^\s*[=+\-@]/.test(c)?`'${c}`:String(c??'');
+    const csv=r=>r.map(row=>row.map(c=>`"${safe(c).replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const blob=new Blob(['﻿PAYROLL\r\n'+csv(data)+'\r\n\r\nSESSIONS\r\n'+csv(sessRows)+'\r\n\r\nACTIVITY HISTORY\r\n'+csv(historyRows)],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`Integrity-Centre-Payroll-${month}.csv`;a.click();
     notice('Excel could not load (no internet), so a CSV backup was downloaded. It opens in Excel too.','success');stampBackup();return;
   }
