@@ -313,8 +313,8 @@ function renderPending() {
 function renderWorkspace() { state.profile.role === 'teacher' ? renderTeacher() : renderAdmin(); }
 function shell(content, title = 'Overview') {
   const admin = state.profile.role === 'admin';
-  const tabs = admin ? ['Overview','Approvals','Team','Payroll','History','Settings','About & Terms'] : state.profile.role === 'accountant' ? ['Overview','Payroll','History','About & Terms'] : ['My hours','My payslips','History','About & Terms'];
-  const glyphs={'Overview':'▦','Approvals':'✓','Team':'♙','Payroll':'₹','History':'◷','Settings':'⚙','About & Terms':'ⓘ','My hours':'◷','My payslips':'₹'};
+  const tabs = admin ? ['Overview','Approvals','Team','Timetable','Attendance','Teacher summaries','Payroll','History','Settings','About & Terms'] : state.profile.role === 'accountant' ? ['Overview','Payroll','History','About & Terms'] : ['My hours','Timetable','Attendance','My payslips','History','About & Terms'];
+  const glyphs={'Timetable':'▦','Attendance':'▣','Teacher summaries':'▥','Overview':'▦','Approvals':'✓','Team':'♙','Payroll':'₹','History':'◷','Settings':'⚙','About & Terms':'ⓘ','My hours':'◷','My payslips':'₹'};
   const navItems=tabs.map(t=>`<button class="nav-item ${(t===title)?'active':''}" data-tab="${esc(t)}"><span class="nav-icon">${glyphs[t]||'◫'}</span><span>${esc(t)}</span>${t==='Approvals'&&state.sessions.filter(s=>s.status==='pending').length?`<i class="nav-count">${state.sessions.filter(s=>s.status==='pending').length}</i>`:''}</button>`).join('');
   $('#app').innerHTML = `<div class="app-shell"><aside class="sidebar"><a class="brand" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></a><div class="centre-chip"><span class="centre-dot"></span>${esc(state.settings.centreName || 'Integrity Centre')}</div><nav class="nav">${navItems}</nav><div class="sidebar-bottom"><div class="user-mini" id="editProfile" role="button" tabindex="0" title="Change my photo">${avatarHtml(state.profile,'')}<span><b>${esc(state.profile.name)}</b><small>${state.profile.role==='admin'?'Centre admin':state.profile.role==='accountant'?'Accountant':'Teacher'}</small></span></div><button id="signOut" class="signout">↪ <span>Sign out</span></button></div></aside><main class="main"><header class="mobile-header"><a class="brand compact" href="#"><img class="brand-logo" src="icon-192.png" alt=""><span class="brand-name">Integrity Centre<small>of Learning for Teachers</small></span></a><span class="mobile-actions"><button id="mobileProfile" class="text-button" aria-label="Change my photo">${avatarHtml(state.profile,'tiny-avatar')}</button><button id="mobileSignOut" class="text-button">Sign out</button></span></header><div class="content">${content}</div><nav class="mobile-nav">${navItems}</nav></main></div>`;
   $$('.panel h2').forEach(h => {
@@ -331,13 +331,15 @@ function shell(content, title = 'Overview') {
     document.querySelectorAll('.demo-banner').forEach(x=>x.remove());const banner=document.createElement('div');banner.className='demo-banner';banner.innerHTML='DEMO PREVIEW · Sample data only <button id="exitDemo">Exit demo</button>';
     document.body.append(banner);$('#exitDemo').onclick=()=>{state.preview=false;document.querySelector('.demo-banner')?.remove();renderDemoLogin();};
   }
+  bindFeatureViews();
 }
 
 function renderTeacher() {
+  if(state.tab==='Timetable'||state.tab==='Attendance'){shell(state.tab==='Timetable'?featureTimetable():featureAttendance(),state.tab);return;}
   if(state.tab==='History'){shell(renderHistory(),'History');return;}
   if(state.tab==='About & Terms'){shell(renderAboutTerms(),'About & Terms');return;}
   if (state.tab === 'My payslips') {
-    shell(renderTeacherPayslips(), 'My payslips');
+    shell(renderTeacherPayslips()+featureCalculator()+featureReceipts(), 'My payslips');
     $$('.teacher-slip').forEach(b=>b.onclick=()=>printSlip(state.user.uid,state.payroll.find(p=>p.id===b.dataset.id)));
     return;
   }
@@ -533,9 +535,13 @@ function renderAdmin() {
     ${staff.some(u=>u.role==='accountant')?`<section class="panel"><div class="panel-heading"><div><div class="eyebrow">PAYROLL ACCESS</div><h2>Accountants</h2></div></div>${staff.filter(u=>u.role==='accountant').map(u=>`<div class="list-row"><span class="list-main"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></span><span class="status ${u.active?'approved':'inactive'}">${u.active?'Active':'Disabled'}</span></div>`).join('')}</section>`:''}`;
   } else if (state.tab === 'History') content = renderHistory();
   else if (state.tab === 'About & Terms') content = renderAboutTerms();
-  else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin);
+  else if (state.tab === 'Payroll') content = renderPayroll(teachers, isAdmin)+featureReceipts();
+  else if (state.tab === 'Timetable') content = featureTimetable();
+  else if (state.tab === 'Attendance') content = featureAttendance();
+  else if (state.tab === 'Teacher summaries') content = featureInsights();
   else if (state.tab === 'Settings') content = renderSettings(isAdmin);
   else if (state.tab === 'My payslips') content = renderTeacherPayslips();
+  if (state.tab === 'Overview' && isAdmin) content += featureReview();
   if (state.tab === 'Overview') content += todayHtml() + noticeBoardHtml(isAdmin) + substituteHtml(isAdmin) + advanceHtml(isAdmin) + monthlyHtml() + leaveHtml(isAdmin) + holidayHtml(isAdmin);
   shell(content, state.tab);
   bindAdminActions(isAdmin);
@@ -1220,3 +1226,126 @@ function bindDemoTeacherControls(){
   if($('#endClass'))$('#endClass').onclick=()=>{const s=state.live,id=`demo-${Date.now()}`;state.sessions.unshift({id,teacherId:state.user.uid,teacherName:state.profile.name,sessionType:s.sessionType,classLevel:s.classLevel||'',subject:s.subject||'',note:s.note,startedAt:s.startedAt,endedAt:new Date(),status:'pending'});void recordAudit({action:'session.submitted',entityType:'class session',entityId:id,summary:`Submitted a ${s.sessionType==='extra'?'extra':'regular'} class for review.`});state.live=null;renderTeacher();notice('Demo session submitted and locked.','success')};
 }
 
+
+
+// Additional views use the records already loaded by the workspace.
+function featureDay(iso, offset) {
+  const d = new Date(iso + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0,10);
+}
+function featureWeekStart() {
+  const day = todayInIndia();
+  const weekday = new Date(day + 'T12:00:00Z').getUTCDay();
+  return featureDay(day, -((weekday + 6) % 7) + 7 * (state.featureWeek || 0));
+}
+function featurePeople() {
+  return state.profile.role === 'teacher'
+    ? [{...state.profile, uid:state.user.uid}]
+    : activeTeachersList();
+}
+function featurePerson() {
+  const people = featurePeople();
+  return people.find(t=>t.uid===state.featureTeacher) || people[0];
+}
+function featureMonth() { return state.featureMonth || currentMonth(); }
+function featureHead(title, subtitle) {
+  return '<div class="page-head"><div><div class="eyebrow">CENTRE WORKSPACE</div><h1>'+title+'</h1><p class="muted">'+subtitle+'</p></div></div>';
+}
+function featureTimetable() {
+  const start=featureWeekStart(), people=featurePeople();
+  const days=Array.from({length:7},(_,i)=>{
+    const day=featureDay(start,i);
+    const label=new Intl.DateTimeFormat('en-IN',{timeZone:'UTC',weekday:'long',day:'numeric',month:'short'}).format(new Date(day+'T12:00:00Z'));
+    const holiday=(state.settings.holidays||[]).find(h=>h.date===day);
+    const entries=holiday?'':people.flatMap(t=>slotsFor(day,scheduleOf(t)).map(([a,b])=>({t,a,b})))
+      .sort((a,b)=>a.a-b.a).map(({t,a,b})=>'<div class="feature-slot"><b>'+clock(a)+' – '+clock(b)+'</b><span>'+esc(t.name)+'</span></div>').join('');
+    return '<section class="feature-day '+(day===todayInIndia()?'feature-today':'')+'"><h3>'+esc(label)+'</h3>'+(entries||'<p class="muted">'+(holiday?esc(holiday.name):'No scheduled classes')+'</p>')+'</section>';
+  }).join('');
+  return featureHead('Weekly timetable','Scheduled class times in India Standard Time.')+
+    '<section class="panel"><div class="panel-heading"><h2>'+esc(dmy(start))+' – '+esc(dmy(featureDay(start,6)))+'</h2><div class="row-actions"><button class="outline-button" data-week="-1">Previous</button><button class="outline-button" data-week="0">This week</button><button class="outline-button" data-week="1">Next</button></div></div><div class="feature-week">'+days+'</div></section>';
+}
+function featureDayStatus(day, teacher) {
+  const sessions=state.sessions.filter(s=>s.teacherId===teacher.uid&&istDay(s.startedAt)===day);
+  const approved=sessions.filter(s=>s.status==='approved');
+  const pending=sessions.some(s=>s.status==='pending');
+  const holiday=(state.settings.holidays||[]).some(h=>h.date===day);
+  const leave=state.leaves.some(l=>l.teacherId===teacher.uid&&l.status==='approved'&&l.from<=day&&l.to>=day);
+  if(approved.length) return ['Logged','approved',approved.reduce((n,s)=>n+paidMinutes(s),0)];
+  if(pending) return ['In review','pending',0];
+  if(leave) return ['On leave','pending',0];
+  if(holiday) return ['Holiday','draft',0];
+  if(!slotsFor(day,scheduleOf(teacher)).length) return ['Off','draft',0];
+  return [day>todayInIndia()?'Upcoming':'No log','draft',0];
+}
+function featureAttendance() {
+  const month=featureMonth(), teacher=featurePerson(), people=featurePeople();
+  const picker=state.profile.role==='admin'?'<label class="field-label">Teacher<select id="featureTeacher">'+people.map(t=>'<option value="'+esc(t.uid)+'" '+(teacher?.uid===t.uid?'selected':'')+'>'+esc(t.name)+'</option>').join('')+'</select></label>':'';
+  if(!teacher) return featureHead('Attendance calendar','Monthly class records.')+'<section class="panel">No teachers available.</section>';
+  const [y,m]=month.split('-').map(Number), first=new Date(Date.UTC(y,m-1,1)).getUTCDay();
+  const count=new Date(Date.UTC(y,m,0)).getUTCDate();
+  const cells=Array.from({length:(first+6)%7},()=>'<div class="feature-blank"></div>');
+  for(let i=1;i<=count;i++){
+    const day=month+'-'+String(i).padStart(2,'0'), [label,tone,mins]=featureDayStatus(day,teacher);
+    cells.push('<div class="feature-date"><b>'+i+'</b><span class="status '+tone+'">'+label+'</span>'+(mins?'<small>'+durationLabel(mins)+'</small>':'')+'</div>');
+  }
+  return featureHead('Attendance calendar','Based on class logs, timetables and approved leave. No log needs review.')+
+    '<section class="panel"><div class="feature-controls"><label class="month-picker">Month<input id="featureMonth" type="month" value="'+esc(month)+'"></label>'+picker+'</div><div class="feature-calendar">'+['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>'<div class="feature-weekday">'+d+'</div>').join('')+cells.join('')+'</div></section>';
+}
+function featureInsights() {
+  const month=featureMonth();
+  const rows=featurePeople().map(t=>{
+    const sessions=state.sessions.filter(s=>s.teacherId===t.uid&&istMonth(s.startedAt)===month);
+    const approved=sessions.filter(s=>s.status==='approved');
+    const days=new Set(approved.map(s=>istDay(s.startedAt))).size;
+    const mins=approved.reduce((n,s)=>n+paidMinutes(s),0);
+    const extra=approved.filter(s=>s.sessionType==='extra').length;
+    const firstByDay=new Map();
+    approved.filter(s=>s.sessionType==='regular').forEach(s=>{
+      const day=istDay(s.startedAt), start=getTime(s.startedAt)?.getTime();
+      if(Number.isFinite(start)) firstByDay.set(day,Math.min(firstByDay.get(day)??Infinity,start));
+    });
+    let late=0;
+    firstByDay.forEach((start,day)=>{
+      const slots=slotsFor(day,scheduleOf(t));
+      if(slots.length && start>new Date(day+'T00:00:00+05:30').getTime()+(slots[0][0]+10)*60000) late++;
+    });
+    return '<tr><td><b>'+esc(t.name)+'</b></td><td>'+days+'</td><td>'+approved.length+'</td><td>'+durationLabel(mins)+'</td><td>'+extra+'</td><td>'+late+'</td><td>'+sessions.filter(s=>s.status==='pending').length+'</td></tr>';
+  }).join('');
+  return featureHead('Teacher summaries','Monthly activity from approved sessions. Late starts count days when the first approved regular class began over 10 minutes after the first scheduled start.')+
+    '<section class="panel table-panel"><label class="month-picker">Month<input id="featureMonth" type="month" value="'+esc(month)+'"></label><div class="table-wrap"><table><thead><tr><th>Teacher</th><th>Logged days</th><th>Approved sessions</th><th>Approved time</th><th>Extra sessions</th><th>Late starts</th><th>Waiting</th></tr></thead><tbody>'+(rows||'<tr><td colspan="7">No teachers available.</td></tr>')+'</tbody></table></div></section>';
+}
+function featureCalculator() {
+  const t=state.profile, rate=Number(t.rate||state.settings.defaultRate||150);
+  const pay=payrollValues({...t,uid:state.user.uid},currentMonth(),{});
+  const current=Number(pay.basicSalary||0)+Number(pay.extraClassEarnings||0);
+  return '<section class="panel feature-calculator"><div class="eyebrow">PERSONAL ESTIMATE</div><h2>Salary calculator</h2><p class="muted">Estimate additional hours at your current hourly rate. Final pay follows approved records and adjustments.</p><div class="feature-controls"><label class="field-label">Additional hours<input id="featureHours" type="number" min="0" max="744" step="0.25" value="0"></label><div><small>Current rate</small><b>'+money(rate)+'/h</b></div><div><small>Estimated gross</small><b id="featureEstimate" data-base="'+Number(current||0)+'" data-rate="'+rate+'">'+money(current)+'</b></div></div></section>';
+}
+function featureReceipts() {
+  const teacher=state.profile.role==='teacher';
+  const records=state.payroll.filter(p=>p.status==='approved'&&p.paid&&(!teacher||p.teacherId===state.user.uid));
+  return '<section class="panel"><div class="eyebrow">PAYMENT RECORDS</div><h2>Payment receipts</h2><p class="muted">Print a record of a salary marked paid in the app.</p>'+
+    (records.map(p=>'<div class="list-row"><span class="list-main"><b>'+esc(p.teacherName)+' · '+esc(p.month)+'</b><small>'+money(p.netSalary)+'</small></span><button class="outline-button feature-receipt" data-id="'+esc(p.id)+'">Print receipt</button></div>').join('')||'<div class="empty-card">No completed payments yet.</div>')+'</section>';
+}
+function printFeatureReceipt(id) {
+  const p=state.payroll.find(x=>x.id===id&&x.status==='approved'&&x.paid);
+  if(!p) return;
+  const c=centreInfo();
+  $('#printArea').innerHTML='<article class="salary-slip"><header><div class="slip-brand">'+esc(c.name)+'</div><div class="slip-centre">'+esc(c.address)+'</div></header><div class="slip-title"><h1>SALARY PAYMENT RECEIPT</h1></div><div class="slip-line"><span>Teacher</span><b>'+esc(p.teacherName)+'</b></div><div class="slip-line"><span>Salary month</span><b>'+esc(p.month)+'</b></div><div class="slip-line"><span>Marked paid on</span><b>'+esc(p.paidAt?dmy(paymentDateIso(p)):'Not recorded')+'</b></div><div class="slip-line"><span>Reference</span><b>'+esc(p.utr||'Not recorded')+'</b></div><div class="slip-line"><span>Amount</span><b>'+money(p.netSalary)+'</b></div><footer><span>Authorised signature ____________________</span></footer><p>Generated from the centre payment record.</p></article>';
+  window.print();
+}
+function featureReview() {
+  const pending=state.sessions.filter(s=>s.status==='pending');
+  if(!pending.length) return '';
+  return '<section class="panel"><div class="panel-heading"><div><div class="eyebrow">QUICK ACTIONS</div><h2>Waiting for review</h2></div><button class="outline-button" data-jumpto="Approvals">Open all</button></div>'+
+    pending.slice(0,5).map(s=>'<div class="list-row"><span class="list-main"><b>'+esc(s.teacherName)+'</b><small>'+esc(dmy(istDay(s.startedAt)))+' · '+durationLabel(sessionMinutesSafe(s))+'</small></span><button class="outline-button feature-review" data-id="'+esc(s.id)+'">Review</button></div>').join('')+'</section>';
+}
+function bindFeatureViews() {
+  $$('[data-week]').forEach(b=>b.onclick=()=>{const n=Number(b.dataset.week);state.featureWeek=n===0?0:(state.featureWeek||0)+n;renderWorkspace();});
+  if($('#featureMonth')) $('#featureMonth').onchange=e=>{state.featureMonth=e.target.value||currentMonth();renderWorkspace();};
+  if($('#featureTeacher')) $('#featureTeacher').onchange=e=>{state.featureTeacher=e.target.value;renderWorkspace();};
+  if($('#featureHours')) $('#featureHours').oninput=e=>{const out=$('#featureEstimate');const hours=Math.min(744,Math.max(0,Number(e.target.value)||0));out.textContent=money(Number(out.dataset.base)+hours*Number(out.dataset.rate));};
+  $$('.feature-receipt').forEach(b=>b.onclick=()=>printFeatureReceipt(b.dataset.id));
+  $$('.feature-review').forEach(b=>b.onclick=()=>reviewSession(b.dataset.id,'approved'));
+  $$('[data-jumpto]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.jumpto;renderWorkspace();});
+}
