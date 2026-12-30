@@ -1,5 +1,23 @@
 // English|Hindi|Marathi — one line per phrase. Edit here to improve any wording.
 window.TRANSLATIONS = `
+TODAY|आज|आज
+Today's classes|आज की कक्षाएँ|आजचे वर्ग
+In class|कक्षा में|वर्गात
+On leave|छुट्टी पर|रजेवर
+Not started|शुरू नहीं हुई|सुरू झाले नाही
+Done|पूरी हुई|पूर्ण
+Later today|आज बाद में|आज नंतर
+FROM THE CENTRE|केंद्र की ओर से|केंद्राकडून
+Notices|सूचनाएँ|सूचना
+Post a notice|सूचना डालें|सूचना टाका
+COVER|बदली|बदली
+Substitute classes|बदली कक्षाएँ|बदली वर्ग
+Add substitute|बदली शिक्षक जोड़ें|बदली शिक्षक जोडा
+MONEY GIVEN EARLY|पहले दी गई रकम|आधी दिलेली रक्कम
+Salary advances|वेतन अग्रिम|पगार आगाऊ रक्कम
+Record advance|अग्रिम दर्ज करें|आगाऊ रक्कम नोंदवा
+LAST 6 MONTHS|पिछले 6 महीने|मागील ६ महिने
+Monthly summary|मासिक सारांश|मासिक सारांश
 YOUR PAY SO FAR THIS MONTH|इस महीने अब तक का आपका वेतन|या महिन्यातील आतापर्यंतचा पगार
 from approved classes|स्वीकृत कक्षाओं से|मंजूर वर्गांमधून
 approved|स्वीकृत|मंजूर

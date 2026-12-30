@@ -82,7 +82,7 @@ export function rateForSession(session, rateHistory = [], fallbackRate = 150) {
   return current || { rate: Math.max(0, Math.round(Number(fallbackRate) || 0)), effectiveFrom: history[0]?.effectiveFrom || 'before recorded rate changes' };
 }
 
-export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], scheduledHours = 3, shiftStart = '09:00', workDays = [1,2,3,4,5,6], timetable, teacherId, incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
+export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], scheduledHours = 3, shiftStart = '09:00', workDays = [1,2,3,4,5,6], timetable, teacherId, advance = 0, incentive = 0, otherEarnings = 0, leaveWithoutPay = 0, otherDeductions = 0, month }) {
   const approved = sessions.filter(s => (!teacherId || s.teacherId === teacherId) && s.status === 'approved' && istMonth(s.startedAt) === month);
   const regular = approved.filter(s => s.sessionType === 'regular');
   const extra = approved.filter(s => s.sessionType === 'extra');
@@ -152,7 +152,8 @@ export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], 
   const lwp = Math.round(Number(leaveWithoutPay) || 0);
   const deductions = Math.round(Number(otherDeductions) || 0);
   const totalEarnings = basicSalary + extraClassEarnings + perf + other;
-  const totalDeductions = lwp + deductions;
+  const adv = Math.max(0, Math.round(Number(advance) || 0));
+  const totalDeductions = lwp + deductions + adv;
   return {
     regularHours, extraHours, totalHours: Math.round((regularHours + extraHours) * 100) / 100,
     scheduledHours: Math.round(scheduledMinutes / 60 * 100) / 100,
@@ -163,7 +164,7 @@ export function calculatePayroll({ sessions = [], rate = 150, rateHistory = [], 
     overScheduleHours: Math.round(overScheduleMinutes / 60 * 100) / 100,
     presentDays: regularByDay.size,
     rate: roundedRate, basicSalary, extraClassEarnings, incentive: perf, otherEarnings: other,
-    leaveWithoutPay: lwp, otherDeductions: deductions, totalEarnings, totalDeductions,
+    leaveWithoutPay: lwp, otherDeductions: deductions, advance: adv, totalEarnings, totalDeductions,
     netSalary: Math.max(0, totalEarnings - totalDeductions), approvedSessionIds: approved.map(s => s.id), rateBreakdown
   };
 }
@@ -234,7 +235,8 @@ export function buildPayrollSheets({ rows, month, centre = {} }) {
   head.forEach((h, i) => { sheet1.cells[String.fromCharCode(65 + i) + '1'] = { t: 's', v: h }; });
   const monthSerial = excelSerial(`${month}-01`);
   const slips = [];
-  rows.forEach(({ teacher: t, payroll: p, paymentDate }, idx) => {
+  rows.forEach(({ teacher: t, payroll: saved, paymentDate }, idx) => {
+    const p = { ...saved, otherDeductions: (saved.otherDeductions || 0) + (saved.advance || 0) };
     const r = idx + 2;
     const otherEarn = (p.extraClassEarnings || 0) + (p.otherEarnings || 0);
     const total = p.basicSalary + p.incentive + otherEarn - p.leaveWithoutPay - p.otherDeductions;
